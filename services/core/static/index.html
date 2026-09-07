@@ -32,6 +32,8 @@
   button { background:var(--accent); color:#04121c; border:none; padding:0 22px; border-radius:10px;
            font-weight:600; font-size:15px; cursor:pointer; }
   button:disabled { opacity:.5; cursor:wait; }
+  #mic { background:#22303f; color:var(--text); padding:0 16px; font-size:17px; }
+  #mic.rec { background:#7f1d1d; }
 </style>
 </head>
 <body>
@@ -51,6 +53,7 @@ policy check &rarr; SQLite session &rarr; model adapter &rarr; audit event.
 
 <form id="form">
   <input id="input" type="text" placeholder="Message Jarvis&hellip;" autocomplete="off" maxlength="4000">
+  <button id="mic" type="button" title="Push to talk: click to start, click to stop">🎤</button>
   <button id="send" type="submit">Send</button>
 </form>
 
@@ -126,6 +129,60 @@ form.addEventListener('submit', async (e) => {
   }
   send.disabled = false;
   input.focus();
+});
+
+// ---- push-to-talk (v0.2): browser mic -> core proxy -> Mac ears ------------
+const mic = document.getElementById('mic');
+let mediaRec = null, micChunks = [];
+
+function secureContextHint() {
+  const insecure = location.protocol === 'http:' &&
+                   location.hostname !== 'localhost' && location.hostname !== '127.0.0.1';
+  return insecure ? ' Browsers grant microphone access only on HTTPS or localhost. ' +
+         'From this Mac run: ssh -L 8000:127.0.0.1:8000 -N home-server  ' +
+         'and open http://localhost:8000 instead.' : '';
+}
+
+mic.addEventListener('click', async () => {
+  if (mediaRec) { mediaRec.stop(); return; }          // second click = stop
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRec = new MediaRecorder(stream);
+    micChunks = [];
+    mediaRec.ondataavailable = (e) => { if (e.data.size) micChunks.push(e.data); };
+    mediaRec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());    // release the mic IMMEDIATELY
+      const blob = new Blob(micChunks, { type: mediaRec.mimeType || 'audio/webm' });
+      mediaRec = null;
+      mic.textContent = '🎤'; mic.classList.remove('rec');
+      const pending = addMsg('bot', 'Transcribing…');
+      try {
+        const fd = new FormData();
+        fd.append('audio', blob, 'clip.webm');
+        const r = await fetch('/api/v1/voice/transcribe', { method: 'POST', body: fd });
+        const d = await r.json();
+        pending.remove();
+        if (!r.ok) {
+          addMsg('bot', 'STT error ' + r.status + ': ' + JSON.stringify(d.detail || d)).classList.add('error');
+        } else {
+          // Transcript correction by design (blueprint v0.2): the text lands
+          // EDITABLE in the input box; nothing is sent until the human approves.
+          addMsg('bot', '👂 Heard: “' + d.text + '”  (' + d.latency_ms +
+                      ' ms) — placed in the input box; edit if wrong, then Send.');
+          input.value = d.text;
+          input.focus();
+        }
+      } catch (err) {
+        pending.remove();
+        addMsg('bot', 'Network error: ' + err).classList.add('error');
+      }
+    };
+    mediaRec.start();
+    mic.textContent = '⏹'; mic.classList.add('rec');
+    addMsg('bot', ' Recording… click  to stop.');
+  } catch (err) {
+    addMsg('bot', 'Microphone unavailable: ' + err + '.' + secureContextHint()).classList.add('error');
+  }
 });
 </script>
 </body>

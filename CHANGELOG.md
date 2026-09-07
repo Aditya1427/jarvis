@@ -4,6 +4,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
 what shipped, what it needs permission-wise, how to undo it, how we know it failed.
 
+## [0.2.0] — in progress
+
+### Added
+- Voice microservice (`services/voice`, faster-whisper on the Mac) with
+  `POST /stt`; model loaded at boot (warm-at-boot, ~580 ms warm transcribes).
+- Core proxy route `POST /api/v1/voice/transcribe` — policy capability
+  `voice.transcribe`; audio streamed in RAM, never stored; latency audited.
+  Measured proxy overhead across the Dell: ~6 ms.
+- Push-to-talk button in the web UI: browser mic → STT → **editable**
+  transcript (transcript correction by design, blueprint v0.2).
+
+### Known limits
+- Browser microphones require a *secure context*: until HTTPS lands (v0.9),
+  use push-to-talk via `ssh -L 8000:127.0.0.1:8000 -N home-server` and open
+  http://localhost:8000.
+- STT is English-only (`base.en`). Code-switched Hinglish needs a multilingual
+  model (`base`/`small`) — measure first, then switch via
+  `JARVIS_VOICE_STT_MODEL` on the Mac voice service.
+
 ## [0.1.0] — 2026-09-07
 
 ### Added
