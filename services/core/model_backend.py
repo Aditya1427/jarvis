@@ -67,18 +67,40 @@ def _mock_reply(user_message: str) -> ModelReply:
     return ModelReply(text=text, model="mock-echo", backend="mock", latency_ms=latency)
 
 
+def build_ollama_payload(
+    settings: Settings,
+    system_prompt: str,
+    history: list[tuple[str, str]],
+    user_message: str,
+) -> dict:
+    """Build the request body for Ollama's /api/chat endpoint.
+
+    Kept as a *pure* function (no network, no I/O) so tests can inspect the
+    exact payload — the same payload a real model will receive.
+    """
+    messages: list[dict] = [{"role": "system", "content": system_prompt}]
+    messages += [{"role": role, "content": content} for role, content in history]
+    messages.append({"role": "user", "content": user_message})
+    payload: dict = {
+        "model": settings.ollama_model,
+        "messages": messages,
+        "stream": False,
+    }
+    # Only send `think` when explicitly configured: models without reasoning
+    # modes must never see the field, and unset = the model's own default.
+    if settings.ollama_think is not None:
+        payload["think"] = settings.ollama_think
+    return payload
+
+
 async def _ollama_reply(
     settings: Settings,
     system_prompt: str,
     history: list[tuple[str, str]],
     user_message: str,
 ) -> ModelReply:
-    messages: list[dict] = [{"role": "system", "content": system_prompt}]
-    messages += [{"role": role, "content": content} for role, content in history]
-    messages.append({"role": "user", "content": user_message})
-
     url = settings.ollama_base_url.rstrip("/") + "/api/chat"
-    payload = {"model": settings.ollama_model, "messages": messages, "stream": False}
+    payload = build_ollama_payload(settings, system_prompt, history, user_message)
 
     started = time.perf_counter()
     try:
