@@ -1,0 +1,12 @@
+# Project-wide tool configuration.
+# (pytest keeps its config in pytest.ini; each tool reads its own section.)
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# B008 forbids function calls in argument defaults. FastAPI's dependency
+# injection idiom (`audio: UploadFile = File(...)`) is exactly that, and it is
+# intentional and safe: FastAPI reads the default as *metadata*, never as a
+# shared mutable value. Documented exception, not a suppression spree.
+ignore = ["B008"]

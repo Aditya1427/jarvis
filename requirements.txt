@@ -5,3 +5,4 @@ httpx>=0.27
 pydantic>=2.7
 pydantic-settings>=2.3
 PyYAML>=6.0
+python-multipart>=0.0.9   # required by FastAPI for file uploads (voice route)

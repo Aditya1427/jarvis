@@ -33,6 +33,11 @@ capabilities:
     decision: allow
     note: "Explicit user-created project notes only; not model-auto-memory (v0.3)."
 
+  voice.transcribe:
+    risk: low
+    decision: allow
+    note: "Audio streamed to the Mac voice service and transcribed in RAM; audio never stored."
+
   admin.kill_switch:
     risk: medium
     decision: allow

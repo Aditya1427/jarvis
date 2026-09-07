@@ -1,0 +1,7 @@
+# Voice microservice dependencies (Mac side).
+# faster-whisper pulls CTranslate2 wheels (~100 MB) — install once, reuse forever.
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic-settings>=2.3
+faster-whisper>=1.0

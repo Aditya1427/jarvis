@@ -26,7 +26,7 @@ import secrets
 import time
 import uuid
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, File, Header, HTTPException, Query, Request, UploadFile
 
 from .db import now_utc
 from .logging_setup import trace_id_ctx
@@ -41,6 +41,7 @@ from .models import (
     NoteOut,
     NoteSearchResponse,
 )
+from .voice_client import VoiceBackendError, transcribe_audio
 
 log = logging.getLogger("jarvis.routes")
 
@@ -217,6 +218,49 @@ def build_router() -> APIRouter:
         query = q.strip()
         rows = st.db.search_notes(query, limit) if query else st.db.list_notes(limit)
         return NoteSearchResponse(query=query, count=len(rows), notes=[NoteOut(**n) for n in rows])
+
+    # -- voice (v0.2): push-to-talk transcription proxy -------------------------
+    @router.post("/api/v1/voice/transcribe", tags=["voice"])
+    async def voice_transcribe(request: Request, audio: UploadFile = File(...)) -> dict:
+        """Accept audio from a client, transcribe it on the Mac voice service.
+
+        Audio is streamed straight through: never written to disk, never
+        stored in the database (see policy.yaml voice.transcribe). Only the
+        transcript length, language and latency land in the audit trail.
+        """
+        st = request.app.state
+        trace_id = trace_id_ctx.get()
+        _require_policy(request, "voice.transcribe")
+        data = await audio.read()
+        if not data:
+            raise HTTPException(status_code=422, detail={"error": "empty_audio"})
+        try:
+            result = await transcribe_audio(
+                st.settings,
+                data,
+                audio.filename or "audio.webm",
+                audio.content_type or "application/octet-stream",
+            )
+        except VoiceBackendError as exc:
+            st.db.record_event(trace_id, "voice.failed", {"detail": str(exc)})
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error": "voice_backend_unavailable",
+                    "detail": str(exc),
+                    "trace_id": trace_id,
+                },
+            ) from exc
+        st.db.record_event(
+            trace_id,
+            "voice.transcribed",
+            {
+                "latency_ms": result.get("latency_ms"),
+                "chars": len(result.get("text", "")),
+                "language": result.get("language"),
+            },
+        )
+        return result
 
     # -- policy transparency ---------------------------------------------------------
     @router.get("/api/v1/policy", tags=["safety"])

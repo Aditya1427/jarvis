@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     # None = omit the field entirely (model's own default); True/False = force.
     ollama_think: bool | None = None
 
+    # --- voice pipeline (v0.2) -------------------------------------------------
+    # The voice microservice (faster-whisper) runs on the Mac; the Dell proxies
+    # browser audio to it over the LAN. Keep audio out of the 3.2 GB box.
+    voice_base_url: str = "http://127.0.0.1:8100"
+    voice_timeout_s: float = 30.0
+
     # --- safety -----------------------------------------------------------
     admin_token: str = "change-me"  # protects admin endpoints; set a long random string in .env
     kill_switch_enabled: bool = False  # initial state; can be toggled at runtime
