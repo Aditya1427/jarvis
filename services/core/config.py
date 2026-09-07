@@ -1,0 +1,61 @@
+"""Configuration loader.
+
+Teaching notes
+--------------
+* All settings come from environment variables prefixed with ``JARVIS_``
+  or from a ``.env`` file at the repo root. Secrets (like the admin token)
+  are NEVER hard-coded and ``.env`` is git-ignored.
+* ``pydantic-settings`` validates types for us: if someone sets
+  ``JARVIS_PORT=abc`` the app refuses to start with a clear error instead
+  of failing mysteriously later.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Repo root = two levels up from this file (services/core/config.py -> repo)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="JARVIS_",
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # --- identity -------------------------------------------------------
+    app_name: str = "Jarvis Core"
+    version: str = "0.1.0"
+    environment: str = "development"  # development | test | production
+    host: str = "127.0.0.1"
+    port: int = 8000
+    log_level: str = "INFO"
+
+    # --- storage & prompts ----------------------------------------------
+    db_path: Path = PROJECT_ROOT / "data" / "jarvis.db"
+    system_prompt_path: Path = PROJECT_ROOT / "prompts" / "system_v1.md"
+    policy_path: Path = PROJECT_ROOT / "policies" / "policy.yaml"
+
+    # --- model backend ----------------------------------------------------
+    # "mock"    -> deterministic echo backend, zero dependencies (default).
+    # "ollama"  -> call a real local model server (on this machine or the Mac).
+    model_backend: str = "mock"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:1.5b"
+    request_timeout_s: float = 60.0
+    history_max_messages: int = 10  # how much conversation context we resend
+
+    # --- safety -----------------------------------------------------------
+    admin_token: str = "change-me"  # protects admin endpoints; set a long random string in .env
+    kill_switch_enabled: bool = False  # initial state; can be toggled at runtime
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Cached settings instance for the whole process."""
+    return Settings()

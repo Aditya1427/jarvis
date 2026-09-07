@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis Core</title>
+<style>
+  :root { --bg:#0b0f14; --panel:#121a23; --accent:#38bdf8; --text:#e6edf3; --muted:#8b98a5;
+          --user:#1f3a4d; --bot:#161f2b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid #1c2733; display:flex; align-items:center;
+           gap:8px; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 8px 0 0; letter-spacing:.6px; }
+  .badge { font-size:11px; color:var(--muted); border:1px solid #263341; padding:2px 9px;
+           border-radius:999px; white-space:nowrap; }
+  .badge.ok { color:#4ade80; border-color:#14532d; }
+  .badge.halted { color:#f87171; border-color:#7f1d1d; }
+  #chat { flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:min(720px,86%); padding:10px 14px; border-radius:14px; line-height:1.45;
+         white-space:pre-wrap; word-wrap:break-word; font-size:14.5px; }
+  .msg.user { align-self:flex-end; background:var(--user); border-bottom-right-radius:4px; }
+  .msg.bot { align-self:flex-start; background:var(--bot); border:1px solid #22303f;
+             border-bottom-left-radius:4px; }
+  .msg.error { border-color:#7f1d1d; background:#2a1215; }
+  .msg .meta { display:block; margin-top:6px; font-size:11px; color:var(--muted); }
+  form { display:flex; gap:10px; padding:14px 18px; border-top:1px solid #1c2733; }
+  input[type=text] { flex:1; background:var(--panel); border:1px solid #263341; color:var(--text);
+                     padding:12px 14px; border-radius:10px; font-size:15px; outline:none; }
+  input[type=text]:focus { border-color:var(--accent); }
+  button { background:var(--accent); color:#04121c; border:none; padding:0 22px; border-radius:10px;
+           font-weight:600; font-size:15px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#9889; JARVIS CORE</h1>
+  <span class="badge" id="version">v?</span>
+  <span class="badge" id="backend">backend: ?</span>
+  <span class="badge" id="status">connecting&hellip;</span>
+  <span class="badge">tools: disabled (v0.1)</span>
+</header>
+
+<div id="chat">
+  <div class="msg bot">Jarvis core online. Send a message to exercise the full pipeline:
+policy check &rarr; SQLite session &rarr; model adapter &rarr; audit event.
+<span class="meta">v0.1 &bull; text only &bull; every reply shows its trace id</span></div>
+</div>
+
+<form id="form">
+  <input id="input" type="text" placeholder="Message Jarvis&hellip;" autocomplete="off" maxlength="4000">
+  <button id="send" type="submit">Send</button>
+</form>
+
+<script>
+const chat = document.getElementById('chat');
+const form = document.getElementById('form');
+const input = document.getElementById('input');
+const send = document.getElementById('send');
+let sessionId = localStorage.getItem('jarvis.session') || null;
+
+function addMsg(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+function setMeta(el, text) {
+  const m = document.createElement('span');
+  m.className = 'meta';
+  m.textContent = text;
+  el.appendChild(m);
+}
+
+async function refreshHealth() {
+  try {
+    const r = await fetch('/health');
+    const h = await r.json();
+    document.getElementById('version').textContent = 'v' + h.version;
+    document.getElementById('backend').textContent =
+      'backend: ' + h.backend + (h.backend === 'ollama' ? ' (' + h.model + ')' : '');
+    const s = document.getElementById('status');
+    if (h.kill_switch) { s.textContent = 'HALTED'; s.className = 'badge halted'; }
+    else if (h.status === 'ok') { s.textContent = 'online'; s.className = 'badge ok'; }
+    else { s.textContent = 'degraded'; s.className = 'badge halted'; }
+  } catch (e) {
+    const s = document.getElementById('status');
+    s.textContent = 'unreachable'; s.className = 'badge halted';
+  }
+}
+refreshHealth();
+setInterval(refreshHealth, 15000);
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  addMsg('user', text);
+  input.value = '';
+  send.disabled = true;
+  const pending = addMsg('bot', 'thinking\u2026');
+  try {
+    const r = await fetch('/api/v1/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: text, session_id: sessionId, client_info: 'web-ui'})
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      pending.classList.add('error');
+      pending.textContent = 'Error ' + r.status + ': ' + JSON.stringify(data.detail || data);
+    } else {
+      sessionId = data.session_id;
+      localStorage.setItem('jarvis.session', sessionId);
+      pending.textContent = data.reply;
+      setMeta(pending, 'trace ' + data.trace_id + ' \u00b7 ' + data.model +
+                       ' \u00b7 ' + data.latency_ms + ' ms');
+    }
+  } catch (err) {
+    pending.classList.add('error');
+    pending.textContent = 'Network error: ' + err;
+  }
+  send.disabled = false;
+  input.focus();
+});
+</script>
+</body>
+</html>

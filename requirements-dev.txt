@@ -1,0 +1,4 @@
+# Development/testing tools (not installed on the production server by default).
+-r requirements.txt
+pytest>=8.0
+ruff>=0.6

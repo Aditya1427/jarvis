@@ -1,0 +1,95 @@
+"""Typed request/response models (pydantic v2).
+
+Teaching notes
+--------------
+* Every endpoint declares exactly what it accepts and returns. Invalid input
+  is rejected automatically with HTTP 422 and a precise error body — this is
+  the blueprint's "typed request/response models" acceptance criterion.
+* Constraints here are the first layer of safety: max lengths stop accidental
+  megabyte payloads from reaching the model or the database.
+"""
+from __future__ import annotations
+
+from pydantic import BaseModel, Field, field_validator
+
+
+# --- chat -------------------------------------------------------------------
+class ChatRequest(BaseModel):
+    session_id: str | None = Field(
+        default=None,
+        description="Omit to start a new session; pass an existing id to continue it.",
+        pattern=r"^[A-Za-z0-9_-]{1,64}$",
+    )
+    message: str = Field(min_length=1, max_length=4000)
+    client_info: str = Field(default="api", max_length=120)
+
+
+class ChatResponse(BaseModel):
+    session_id: str
+    trace_id: str
+    reply: str
+    model: str
+    backend: str
+    latency_ms: int
+    created_at: str
+
+
+class MessageOut(BaseModel):
+    id: int
+    trace_id: str
+    role: str
+    content: str
+    model: str | None = None
+    latency_ms: int | None = None
+    created_at: str
+
+
+# --- notes --------------------------------------------------------------------
+class NoteCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+    tags: list[str] = Field(default_factory=list)
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for tag in v:
+            tag = tag.strip().lower().replace(",", "")[:32]
+            if tag and tag not in out:
+                out.append(tag)
+        if len(out) > 10:
+            raise ValueError("at most 10 tags per note")
+        return out
+
+
+class NoteOut(BaseModel):
+    note_id: str
+    text: str
+    tags: list[str]
+    source: str
+    created_at: str
+    updated_at: str
+
+
+class NoteSearchResponse(BaseModel):
+    query: str
+    count: int
+    notes: list[NoteOut]
+
+
+# --- health & admin -------------------------------------------------------------
+class HealthResponse(BaseModel):
+    status: str  # ok | degraded | halted
+    app: str
+    version: str
+    environment: str
+    backend: str
+    model: str
+    uptime_s: float
+    kill_switch: bool
+    db_ok: bool
+    policy_version: int
+
+
+class KillSwitchRequest(BaseModel):
+    enabled: bool

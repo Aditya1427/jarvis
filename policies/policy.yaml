@@ -1,0 +1,66 @@
+# Jarvis permission policy — v0.1
+#
+# The rulebook Jarvis lives by. Decisions: allow | block | deny.
+# Anything NOT listed here gets `default_decision` (deny). Deny by default
+# is non-negotiable (blueprint §4).
+#
+# Editing this file is how you grant/revoke capabilities — it is versioned
+# in git, so every permission change has an author, a date, and a diff.
+# Enforcement is currently wired for chat/notes/sessions/admin; tool and
+# device capabilities become enforceable with the v0.4 tool gateway.
+
+version: 1
+default_decision: deny
+
+capabilities:
+
+  chat.ask:
+    risk: low
+    decision: allow
+    note: "Core conversation. Logged with trace id, prompt persisted in SQLite."
+
+  sessions.read:
+    risk: low
+    decision: allow
+    note: "Read back stored conversation messages."
+
+  notes.read:
+    risk: low
+    decision: allow
+
+  notes.write:
+    risk: low
+    decision: allow
+    note: "Explicit user-created project notes only; not model-auto-memory (v0.3)."
+
+  admin.kill_switch:
+    risk: medium
+    decision: allow
+    note: "Requires valid X-Admin-Token header; every toggle is audit-logged."
+
+  # ---- Deliberately blocked until the safety scaffolding exists ----
+
+  tools.execute:
+    risk: high
+    decision: block
+    note: "Blocked until v0.4: tool gateway + dry-run + confirmation dialog + audit."
+
+  files.write:
+    risk: high
+    decision: block
+    note: "Blocked until v0.5 laptop-assistant phase with allowed-folder scoping."
+
+  shell.run:
+    risk: high
+    decision: block
+    note: "Blocked; sandboxed limited automation only in much later phases."
+
+  home.devices:
+    risk: high
+    decision: block
+    note: "Blocked until v0.7 Home Assistant bridge with per-device capabilities."
+
+  camera.access:
+    risk: critical
+    decision: block
+    note: "Blocked until v0.8; manual snapshot only, visible indicator, retention timer."

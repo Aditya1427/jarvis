@@ -1,0 +1,32 @@
+# systemd unit for Jarvis Core on the home server.
+# __USER__ and __REPO_DIR__ are replaced automatically by bootstrap_server.sh.
+#
+# Useful commands:
+#   sudo systemctl status jarvis-core      # is it running?
+#   sudo systemctl restart jarvis-core     # restart after config/code changes
+#   journalctl -u jarvis-core -f           # live JSON logs
+#   sudo systemctl stop jarvis-core        # the ultimate software kill switch
+
+[Unit]
+Description=Jarvis Core API (v0.1)
+Documentation=https://github.com/your-username/jarvis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=__REPO_DIR__/.env
+ExecStart=__REPO_DIR__/.venv/bin/uvicorn services.core.app:create_app --factory --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+
+# --- hardening (least privilege for the service itself) ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,223 @@
+"""SQLite persistence layer (blueprint §19 "Minimum Data Models", v0.1 subset).
+
+Teaching notes
+--------------
+* SQLite is a single file database — perfect for one-server deployments and
+  the blueprint's explicit "SQLite first; PostgreSQL later" guidance.
+* WAL journal mode allows readers and the writer to work concurrently, which
+  matters once the dashboard polls while chat writes.
+* We open a short-lived connection per operation. Boring, but immune to the
+  classic "SQLite objects created in a thread can only be used in that thread"
+  bug in async apps.
+* Tables implemented now: sessions, messages, notes, events (audit trail).
+  Later versions add memory_items, devices, tool_calls, approval_requests,
+  policy_decisions — the schema is designed so those slot in cleanly.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id     TEXT PRIMARY KEY,
+    created_at     TEXT NOT NULL,
+    last_active_at TEXT NOT NULL,
+    client_info    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id   TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(session_id),
+    role       TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'error')),
+    content    TEXT NOT NULL,
+    model      TEXT,
+    latency_ms INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+
+CREATE TABLE IF NOT EXISTS notes (
+    note_id    TEXT PRIMARY KEY,
+    text       TEXT NOT NULL,
+    tags       TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'api',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id   TEXT,
+    event_type TEXT NOT NULL,
+    detail     TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, id);
+"""
+
+
+def now_utc() -> str:
+    """One timestamp format everywhere: UTC ISO-8601, second precision."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Database:
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    # -- plumbing ----------------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    def init_schema(self) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.executescript(SCHEMA)
+
+    def health_check(self) -> bool:
+        try:
+            with closing(self._connect()) as conn:
+                conn.execute("SELECT 1").fetchone()
+            return True
+        except sqlite3.Error:
+            return False
+
+    # -- sessions ----------------------------------------------------------
+    def create_session(self, session_id: str, client_info: str | None = None) -> None:
+        now = now_utc()
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO sessions (session_id, created_at, last_active_at, client_info)"
+                " VALUES (?, ?, ?, ?)",
+                (session_id, now, now, client_info),
+            )
+
+    def session_exists(self, session_id: str) -> bool:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        return row is not None
+
+    def touch_session(self, session_id: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE sessions SET last_active_at = ? WHERE session_id = ?",
+                (now_utc(), session_id),
+            )
+
+    # -- messages ----------------------------------------------------------
+    def add_message(
+        self,
+        trace_id: str,
+        session_id: str,
+        role: str,
+        content: str,
+        model: str | None = None,
+        latency_ms: int | None = None,
+    ) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO messages (trace_id, session_id, role, content, model, latency_ms, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (trace_id, session_id, role, content, model, latency_ms, now_utc()),
+            )
+
+    def get_messages(self, session_id: str, limit: int = 200) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, trace_id, role, content, model, latency_ms, created_at"
+                " FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT ?",
+                (session_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_recent_history(self, session_id: str, limit: int = 10) -> list[tuple[str, str]]:
+        """Last ``limit`` user/assistant turns, oldest first, as (role, content)."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM messages"
+                " WHERE session_id = ? AND role IN ('user', 'assistant')"
+                " ORDER BY id DESC LIMIT ?",
+                (session_id, limit),
+            ).fetchall()
+        return [(r["role"], r["content"]) for r in reversed(rows)]
+
+    # -- notes ---------------------------------------------------------------
+    def create_note(self, note_id: str, text: str, tags: str, source: str = "api") -> None:
+        now = now_utc()
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO notes (note_id, text, tags, source, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (note_id, text, tags, source, now, now),
+            )
+
+    @staticmethod
+    def _note_dict(row: sqlite3.Row) -> dict:
+        d = dict(row)
+        d["tags"] = [t for t in d["tags"].split(",") if t]
+        return d
+
+    def get_note(self, note_id: str) -> dict | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT note_id, text, tags, source, created_at, updated_at FROM notes"
+                " WHERE note_id = ?",
+                (note_id,),
+            ).fetchone()
+        return self._note_dict(row) if row else None
+
+    def search_notes(self, query: str, limit: int = 20) -> list[dict]:
+        like = f"%{query}%"
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT note_id, text, tags, source, created_at, updated_at FROM notes"
+                " WHERE text LIKE ? OR tags LIKE ? ORDER BY updated_at DESC LIMIT ?",
+                (like, like, limit),
+            ).fetchall()
+        return [self._note_dict(r) for r in rows]
+
+    def list_notes(self, limit: int = 20) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT note_id, text, tags, source, created_at, updated_at FROM notes"
+                " ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._note_dict(r) for r in rows]
+
+    # -- audit events ----------------------------------------------------------
+    def record_event(self, trace_id: str | None, event_type: str, detail: dict | None = None) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO events (trace_id, event_type, detail, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (trace_id, event_type, json.dumps(detail or {}, default=str), now_utc()),
+            )
+
+    def recent_events(self, limit: int = 50) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, trace_id, event_type, detail, created_at FROM events"
+                " ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["detail"] = json.loads(d["detail"] or "{}")
+            except json.JSONDecodeError:
+                pass
+            out.append(d)
+        return out

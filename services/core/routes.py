@@ -1,0 +1,244 @@
+"""HTTP routes for Jarvis Core v0.1.
+
+Endpoint map
+------------
+GET  /health                             liveness + kill-switch + backend state
+POST /api/v1/chat                        send a message, get a reply (sessions)
+GET  /api/v1/sessions/{id}/messages      inspect a conversation
+POST /api/v1/notes                       save a project note
+GET  /api/v1/notes?q=...                 keyword search over notes
+GET  /api/v1/policy                      transparency: what is allowed/blocked
+POST /api/v1/admin/kill-switch           token-protected halt/resume
+
+Teaching notes
+--------------
+* ``_require_policy`` runs before any business logic: every capability the
+  route touches must be ``allow`` in policies/policy.yaml, and the decision
+  is written to the audit table either way.
+* The user's message is persisted BEFORE the model is called. If inference
+  fails, the audit trail still shows exactly what was asked (blueprint:
+  "audit everything ... including failures").
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+import time
+import uuid
+
+from fastapi import APIRouter, Header, HTTPException, Query, Request
+
+from .db import now_utc
+from .logging_setup import trace_id_ctx
+from .model_backend import generate_reply
+from .models import (
+    ChatRequest,
+    ChatResponse,
+    HealthResponse,
+    KillSwitchRequest,
+    MessageOut,
+    NoteCreate,
+    NoteOut,
+    NoteSearchResponse,
+)
+
+log = logging.getLogger("jarvis.routes")
+
+
+def build_router() -> APIRouter:
+    router = APIRouter()
+
+    # -- helpers -----------------------------------------------------------
+    def _require_policy(request: Request, capability: str) -> None:
+        state = request.app.state
+        decision = state.policy.check(capability)
+        state.db.record_event(
+            trace_id_ctx.get(),
+            "policy_decision",
+            {"capability": capability, "decision": decision.decision, "risk": decision.risk},
+        )
+        if decision.decision != "allow":
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "policy_denied",
+                    "capability": capability,
+                    "decision": decision.decision,
+                    "note": decision.note,
+                },
+            )
+
+    def _check_admin_token(state, supplied: str) -> None:
+        expected = str(state.settings.admin_token).encode("utf-8")
+        got = str(supplied or "").encode("utf-8")
+        if not secrets.compare_digest(got, expected):
+            state.db.record_event(trace_id_ctx.get(), "admin_auth_failed", {"endpoint": "kill-switch"})
+            raise HTTPException(status_code=403, detail={"error": "invalid_admin_token"})
+
+    # -- health --------------------------------------------------------------
+    @router.get("/health", response_model=HealthResponse, tags=["ops"])
+    async def health(request: Request) -> HealthResponse:
+        st = request.app.state
+        s = st.settings
+        db_ok = st.db.health_check()
+        halted = bool(st.kill_switch)
+        status = "halted" if halted else ("ok" if db_ok else "degraded")
+        model = s.ollama_model if s.model_backend == "ollama" else "mock-echo"
+        return HealthResponse(
+            status=status,
+            app=s.app_name,
+            version=s.version,
+            environment=s.environment,
+            backend=s.model_backend,
+            model=model,
+            uptime_s=round(time.time() - st.started_at, 1),
+            kill_switch=halted,
+            db_ok=db_ok,
+            policy_version=st.policy.version,
+        )
+
+    # -- chat ------------------------------------------------------------------
+    @router.post("/api/v1/chat", response_model=ChatResponse, tags=["chat"])
+    async def chat(body: ChatRequest, request: Request) -> ChatResponse:
+        st = request.app.state
+        trace_id = trace_id_ctx.get()
+
+        # 1. Kill switch: the obvious software "stop everything" control.
+        if st.kill_switch:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "kill_switch_active",
+                    "detail": "Jarvis is halted. An admin can resume via "
+                              "POST /api/v1/admin/kill-switch {\"enabled\": false}.",
+                },
+            )
+
+        # 2. Policy gate (deny by default).
+        _require_policy(request, "chat.ask")
+
+        # 3. Session resolution: continue an existing one or create a new one.
+        if body.session_id:
+            if not st.db.session_exists(body.session_id):
+                raise HTTPException(
+                    status_code=404,
+                    detail={"error": "unknown_session", "session_id": body.session_id},
+                )
+            session_id = body.session_id
+        else:
+            session_id = uuid.uuid4().hex
+            st.db.create_session(session_id, client_info=body.client_info)
+            st.db.record_event(trace_id, "session_created", {"session_id": session_id})
+
+        # 4. Persist the user's message FIRST (audit survives model failures).
+        st.db.add_message(trace_id, session_id, "user", body.message)
+
+        # 5. Build context from prior turns and call the model adapter.
+        history = st.db.get_recent_history(
+            session_id, limit=st.settings.history_max_messages
+        )
+        # history now includes the message we just stored; drop the last entry
+        # so it is passed to the adapter exactly once, as `user_message`.
+        if history and history[-1] == ("user", body.message):
+            history = history[:-1]
+
+        reply = await generate_reply(st.settings, st.system_prompt, history, body.message)
+
+        # 6. Persist the answer + audit event, return a typed response.
+        st.db.add_message(
+            trace_id, session_id, "assistant", reply.text,
+            model=reply.model, latency_ms=reply.latency_ms,
+        )
+        st.db.touch_session(session_id)
+        st.db.record_event(
+            trace_id,
+            "chat_completed",
+            {
+                "session_id": session_id,
+                "backend": reply.backend,
+                "model": reply.model,
+                "latency_ms": reply.latency_ms,
+            },
+        )
+        log.info(
+            "chat completed",
+            extra={
+                "event": "chat_completed",
+                "session_id": session_id,
+                "backend": reply.backend,
+                "model": reply.model,
+                "latency_ms": reply.latency_ms,
+            },
+        )
+        return ChatResponse(
+            session_id=session_id,
+            trace_id=trace_id,
+            reply=reply.text,
+            model=reply.model,
+            backend=reply.backend,
+            latency_ms=reply.latency_ms,
+            created_at=now_utc(),
+        )
+
+    @router.get(
+        "/api/v1/sessions/{session_id}/messages",
+        response_model=list[MessageOut],
+        tags=["chat"],
+    )
+    async def session_messages(session_id: str, request: Request) -> list[MessageOut]:
+        st = request.app.state
+        _require_policy(request, "sessions.read")
+        if not st.db.session_exists(session_id):
+            raise HTTPException(status_code=404, detail={"error": "unknown_session"})
+        return [MessageOut(**m) for m in st.db.get_messages(session_id)]
+
+    # -- notes -------------------------------------------------------------------
+    @router.post("/api/v1/notes", response_model=NoteOut, status_code=201, tags=["notes"])
+    async def create_note(body: NoteCreate, request: Request) -> NoteOut:
+        st = request.app.state
+        _require_policy(request, "notes.write")
+        note_id = uuid.uuid4().hex
+        text = body.text.strip()
+        st.db.create_note(note_id, text, ",".join(body.tags), source="api")
+        st.db.record_event(trace_id_ctx.get(), "note_created", {"note_id": note_id, "tags": body.tags})
+        note = st.db.get_note(note_id)
+        if note is None:  # should be impossible; fail loudly rather than fake data
+            raise HTTPException(status_code=500, detail={"error": "note_persist_failed"})
+        return NoteOut(**note)
+
+    @router.get("/api/v1/notes", response_model=NoteSearchResponse, tags=["notes"])
+    async def search_notes(
+        request: Request,
+        q: str = Query(default="", max_length=200),
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> NoteSearchResponse:
+        st = request.app.state
+        _require_policy(request, "notes.read")
+        query = q.strip()
+        rows = st.db.search_notes(query, limit) if query else st.db.list_notes(limit)
+        return NoteSearchResponse(query=query, count=len(rows), notes=[NoteOut(**n) for n in rows])
+
+    # -- policy transparency ---------------------------------------------------------
+    @router.get("/api/v1/policy", tags=["safety"])
+    async def get_policy(request: Request) -> dict:
+        """Show the live policy. Safety must be visible, not hidden."""
+        return request.app.state.policy.as_dict()
+
+    # -- admin: kill switch -----------------------------------------------------------------
+    @router.post("/api/v1/admin/kill-switch", tags=["safety"])
+    async def set_kill_switch(
+        body: KillSwitchRequest,
+        request: Request,
+        x_admin_token: str = Header(default=""),
+    ) -> dict:
+        st = request.app.state
+        _check_admin_token(st, x_admin_token)
+        _require_policy(request, "admin.kill_switch")
+        st.kill_switch = bool(body.enabled)
+        st.db.record_event(trace_id_ctx.get(), "kill_switch_toggled", {"enabled": st.kill_switch})
+        log.warning(
+            "kill switch toggled", extra={"event": "kill_switch", "detail": {"enabled": st.kill_switch}}
+        )
+        return {"kill_switch": st.kill_switch, "trace_id": trace_id_ctx.get()}
+
+    return router

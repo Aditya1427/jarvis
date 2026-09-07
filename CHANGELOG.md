@@ -1,0 +1,29 @@
+# Changelog
+
+Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow the
+master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
+what shipped, what it needs permission-wise, how to undo it, how we know it failed.
+
+## [0.1.0] — 2026-09-07
+
+### Added
+- **Core API (FastAPI, typed pydantic models):** `GET /health`, `POST /api/v1/chat`,
+  session inspection, notes CRUD with keyword search, live policy view.
+- **Model adapter seam:** `mock` backend (default, deterministic) and `ollama`
+  backend (timeouts, actionable errors, latency measured). Switch via `.env` only.
+- **Persistence:** SQLite (WAL) — `sessions`, `messages`, `notes`, `events` tables.
+- **Observability:** trace id per request (`X-Trace-Id` header, JSON log lines,
+  audit events), structured stdout logging consumable via `journalctl`.
+- **Safety v0:** deny-by-default YAML policy engine, token-protected kill switch
+  (audited), tools/devices/cameras explicitly blocked, secrets out of git.
+- **Minimal web chat UI** served at `/` (works from any LAN browser, incl. phone).
+- **Ops:** systemd unit with hardening, `bootstrap_server.sh`, `check_network.sh`
+  pre-flight, Makefile, `.env.example`, pytest suite, ruff lint config.
+- **Docs:** architecture + decision records, server bootstrap runbook,
+  GitHub upload guide, learning log, model eval card template.
+
+### Known limits (by design, this version)
+- No tool execution, no RAG/embeddings, no voice, no mobile push, no Docker
+  (systemd is lighter on 3.2 GB RAM; compose file planned for v0.9).
+- Keyword `LIKE` search only — vector search arrives with v0.3.
+- Kill switch state is in-memory; it resets to the `.env` default on restart.
