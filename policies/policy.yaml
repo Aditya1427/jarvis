@@ -38,6 +38,11 @@ capabilities:
     decision: allow
     note: "Audio streamed to the Mac voice service and transcribed in RAM; audio never stored."
 
+  voice.speak:
+    risk: low
+    decision: allow
+    note: "Speech synthesized on demand and streamed to the requesting browser; nothing stored."
+
   admin.kill_switch:
     risk: medium
     decision: allow

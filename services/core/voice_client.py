@@ -16,6 +16,34 @@ class VoiceBackendError(RuntimeError):
     """The voice service is unreachable, slow, or misbehaving."""
 
 
+async def speak_text(settings: Settings, text: str) -> bytes:
+    """Ask the voice service to synthesize speech; returns raw WAV bytes."""
+    url = settings.voice_base_url.rstrip("/") + "/tts"
+    try:
+        async with httpx.AsyncClient(timeout=settings.voice_timeout_s) as client:
+            resp = await client.post(url, json={"text": text})
+            if resp.status_code == 503:
+                raise VoiceBackendError(
+                    "TTS model not loaded on the voice service — "
+                    "run scripts/fetch_piper_model.sh on the Mac and restart it"
+                )
+            resp.raise_for_status()
+            return resp.content
+    except httpx.TimeoutException as exc:
+        raise VoiceBackendError(
+            f"Voice service TTS timed out after {settings.voice_timeout_s:.0f}s at {url}"
+        ) from exc
+    except httpx.HTTPStatusError as exc:
+        raise VoiceBackendError(
+            f"Voice service TTS returned HTTP {exc.response.status_code}: "
+            f"{exc.response.text[:200]}"
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise VoiceBackendError(
+            f"Cannot reach voice service TTS at {url}: {exc}"
+        ) from exc
+
+
 async def transcribe_audio(
     settings: Settings,
     audio_bytes: bytes,

@@ -26,7 +26,7 @@ import secrets
 import time
 import uuid
 
-from fastapi import APIRouter, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Response, UploadFile
 
 from .db import now_utc
 from .logging_setup import trace_id_ctx
@@ -40,8 +40,9 @@ from .models import (
     NoteCreate,
     NoteOut,
     NoteSearchResponse,
+    VoiceSpeakRequest,
 )
-from .voice_client import VoiceBackendError, transcribe_audio
+from .voice_client import VoiceBackendError, speak_text, transcribe_audio
 
 log = logging.getLogger("jarvis.routes")
 
@@ -261,6 +262,32 @@ def build_router() -> APIRouter:
             },
         )
         return result
+
+    @router.post("/api/v1/voice/speak", tags=["voice"])
+    async def voice_speak(request: Request, body: VoiceSpeakRequest) -> Response:
+        """Synthesize speech on the Mac voice service and stream the WAV back.
+
+        Audio is generated on demand and streamed; nothing is stored.
+        """
+        st = request.app.state
+        trace_id = trace_id_ctx.get()
+        _require_policy(request, "voice.speak")
+        try:
+            audio = await speak_text(st.settings, body.text)
+        except VoiceBackendError as exc:
+            st.db.record_event(trace_id, "voice.failed", {"kind": "tts", "detail": str(exc)})
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error": "voice_backend_unavailable",
+                    "detail": str(exc),
+                    "trace_id": trace_id,
+                },
+            ) from exc
+        st.db.record_event(
+            trace_id, "voice.spoke", {"chars": len(body.text), "bytes": len(audio)}
+        )
+        return Response(content=audio, media_type="audio/wav")
 
     # -- policy transparency ---------------------------------------------------------
     @router.get("/api/v1/policy", tags=["safety"])

@@ -14,6 +14,9 @@ what shipped, what it needs permission-wise, how to undo it, how we know it fail
   Measured proxy overhead across the Dell: ~6 ms.
 - Push-to-talk button in the web UI: browser mic → STT → **editable**
   transcript (transcript correction by design, blueprint v0.2).
+- Piper TTS: voice service `POST /tts`, core proxy `POST /api/v1/voice/speak`
+  (policy: `voice.speak`), 🔊 per-reply playback in the UI. Weights fetched by
+  `scripts/fetch_piper_model.sh`, git-ignored, loaded warm at boot.
 
 ### Known limits
 - Browser microphones require a *secure context*: until HTTPS lands (v0.9),

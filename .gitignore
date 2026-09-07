@@ -24,6 +24,11 @@ backups/*
 *.db-wal
 *.db-shm
 
+# --- Local model weights: never committed (eval cards in models/*.md are) ---
+models/piper/
+*.onnx
+*.onnx.json
+
 # --- OS / editors ---
 .DS_Store
 Thumbs.db

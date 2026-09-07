@@ -93,3 +93,7 @@ class HealthResponse(BaseModel):
 
 class KillSwitchRequest(BaseModel):
     enabled: bool
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)

@@ -23,9 +23,12 @@ from __future__ import annotations
 import io
 import logging
 import time
+import wave
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, Response, UploadFile
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -40,6 +43,9 @@ class VoiceSettings(BaseSettings):
     compute_type: str = "int8"
     host: str = "0.0.0.0"       # LAN-reachable so the Dell can call us
     port: int = 8100
+    # Piper voice weights (git-ignored; fetch with scripts/fetch_piper_model.sh).
+    # Relative to the repo root, which is where run_voice.sh starts us.
+    tts_model_path: str = "models/piper/en_US-lessac-medium.onnx"
 
 
 def create_app(settings: VoiceSettings | None = None) -> FastAPI:
@@ -64,6 +70,21 @@ def create_app(settings: VoiceSettings | None = None) -> FastAPI:
             extra={"event": "stt_ready", "model": settings.stt_model,
                    "latency_ms": int((time.perf_counter() - started) * 1000)},
         )
+        # --- TTS (optional at boot): no weights file = service runs STT-only ---
+        app.state.tts = None
+        tts_path = Path(settings.tts_model_path)
+        if tts_path.exists():
+            try:
+                from piper import PiperVoice
+                app.state.tts = PiperVoice.load(str(tts_path))
+                log.info("piper voice loaded", extra={"event": "tts_ready", "path": str(tts_path)})
+            except Exception as exc:  # noqa: BLE001 - deliberate: a TTS failure must never take STT down
+                log.warning("piper load failed, TTS disabled: %s", exc)
+        else:
+            log.warning(
+                "TTS weights missing at %s — run scripts/fetch_piper_model.sh, "
+                "then restart this service", tts_path,
+            )
         yield
 
     app = FastAPI(title="Jarvis Voice", version="0.2.0", lifespan=lifespan)
@@ -99,5 +120,30 @@ def create_app(settings: VoiceSettings | None = None) -> FastAPI:
             "language": info.language,
             "language_probability": round(getattr(info, "language_probability", 0.0), 2),
         }
+
+    class TtsRequest(BaseModel):
+        text: str = Field(min_length=1, max_length=4000)
+
+    @app.post("/tts")
+    async def tts(req: TtsRequest) -> Response:
+        if app.state.tts is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "tts_model_missing",
+                        "hint": "on the Mac: bash scripts/fetch_piper_model.sh, "
+                                "then restart the voice service"},
+            )
+        buf = io.BytesIO()
+        started = time.perf_counter()
+        with wave.open(buf, "wb") as wf:
+            app.state.tts.synthesize_wav(req.text, wf)
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        log.info("synthesized", extra={"event": "tts_done", "latency_ms": latency_ms,
+                                       "chars": len(req.text)})
+        return Response(
+            content=buf.getvalue(),
+            media_type="audio/wav",
+            headers={"X-TTS-Latency-Ms": str(latency_ms)},
+        )
 
     return app

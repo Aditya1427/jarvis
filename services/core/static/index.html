@@ -34,6 +34,9 @@
   button:disabled { opacity:.5; cursor:wait; }
   #mic { background:#22303f; color:var(--text); padding:0 16px; font-size:17px; }
   #mic.rec { background:#7f1d1d; }
+  .speak { background:none; border:none; color:var(--muted); padding:0 4px; margin-left:8px;
+           cursor:pointer; font-size:13px; }
+  .speak:disabled { opacity:.4; cursor:wait; }
 </style>
 </head>
 <body>
@@ -42,7 +45,7 @@
   <span class="badge" id="version">v?</span>
   <span class="badge" id="backend">backend: ?</span>
   <span class="badge" id="status">connecting&hellip;</span>
-  <span class="badge">tools: disabled (v0.1)</span>
+  <span class="badge">tools: disabled until v0.4</span>
 </header>
 
 <div id="chat">
@@ -77,6 +80,34 @@ function setMeta(el, text) {
   m.className = 'meta';
   m.textContent = text;
   el.appendChild(m);
+}
+
+// ---- speak-a-reply (v0.2 TTS): core proxy -> Mac piper -> browser audio ----
+function addSpeakButton(el, text) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'speak'; b.textContent = '\u{1F50A}';
+  b.title = 'Read this reply aloud (local TTS)';
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    try {
+      const r = await fetch('/api/v1/voice/speak', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text: text})
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const player = new Audio(url);
+      player.onended = () => URL.revokeObjectURL(url);   // free the memory blob
+      await player.play();
+    } catch (err) {
+      addMsg('bot', 'TTS error: ' + err + ' — is the voice service running with ' +
+                    'models/piper weights fetched?').classList.add('error');
+    }
+    b.disabled = false;
+  });
+  el.appendChild(b);
 }
 
 async function refreshHealth() {
@@ -122,6 +153,7 @@ form.addEventListener('submit', async (e) => {
       pending.textContent = data.reply;
       setMeta(pending, 'trace ' + data.trace_id + ' \u00b7 ' + data.model +
                        ' \u00b7 ' + data.latency_ms + ' ms');
+      addSpeakButton(pending, data.reply);
     }
   } catch (err) {
     pending.classList.add('error');

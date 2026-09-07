@@ -53,3 +53,30 @@ def test_voice_transcribe_empty_audio_is_422(client, monkeypatch):
 def test_policy_allows_voice_transcribe(client):
     body = client.get("/api/v1/policy").json()
     assert body["capabilities"]["voice.transcribe"]["decision"] == "allow"
+
+
+def test_voice_speak_happy_path(client, monkeypatch):
+    async def fake(settings, text):
+        return b"RIFF-fake-wav-bytes"
+
+    monkeypatch.setattr("services.core.routes.speak_text", fake)
+    r = client.post("/api/v1/voice/speak", json={"text": "hello from jarvis"})
+    assert r.status_code == 200
+    assert r.content == b"RIFF-fake-wav-bytes"
+    assert r.headers["content-type"].startswith("audio/wav")
+    events = [e["event_type"] for e in client.app.state.db.recent_events(20)]
+    assert "voice.spoke" in events
+
+
+def test_voice_speak_backend_down_is_502(client, monkeypatch):
+    async def fake(settings, text):
+        raise voice_client.VoiceBackendError("no piper weights on the Mac")
+
+    monkeypatch.setattr("services.core.routes.speak_text", fake)
+    r = client.post("/api/v1/voice/speak", json={"text": "hello"})
+    assert r.status_code == 502
+    assert r.json()["detail"]["error"] == "voice_backend_unavailable"
+
+
+def test_voice_speak_rejects_empty_text(client):
+    assert client.post("/api/v1/voice/speak", json={"text": ""}).status_code == 422
