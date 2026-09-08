@@ -102,8 +102,8 @@ jarvis/
 | Version | Scope | Status |
 |---|---|---|
 | **v0.1** | **Text assistant core: API, sessions, notes, audit, policy, kill switch** | **✅ built — this repo** |
-| v0.2 | Voice: push-to-talk, local STT (whisper.cpp), local TTS | ⬜ |
-| v0.3 | Memory/RAG: embeddings over notes, answers cite sources, delete works | ⬜ |
+| v0.2 | Voice: push-to-talk, local STT (whisper.cpp), local TTS | ✅ |
+| v0.3 | Memory/RAG: embeddings over notes, answers cite sources, delete works | ✅ |
 | v0.4 | Safe tool gateway: whitelisted tools, dry-run, confirmations | ⬜ |
 | v0.5 | Laptop assistant: notes/files/tasks in allowed folders | ⬜ |
 | v0.6 | Mobile companion over private network | ⬜ |
