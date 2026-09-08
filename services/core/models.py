@@ -80,6 +80,11 @@ class NoteSearchResponse(BaseModel):
     notes: list[NoteOut]
 
 
+class NoteDeleteResponse(BaseModel):
+    note_id: str
+    deleted: bool
+
+
 # --- memory (v0.3): ranked evidence with provenance ---------------------------
 class EvidenceItem(BaseModel):
     note_id: str          # the citation handle: [note:<id>]

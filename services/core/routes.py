@@ -7,6 +7,7 @@ POST /api/v1/chat                        send a message, get a reply (sessions)
 GET  /api/v1/sessions/{id}/messages      inspect a conversation
 POST /api/v1/notes                       save a project note
 GET  /api/v1/notes?q=...                 keyword search over notes
+DELETE /api/v1/notes/{id}                revoke a memory permanently (v0.3 beat 3)
 GET  /api/v1/memory/evidence?q=...       ranked notes + source ids (v0.3 memory)
 GET  /api/v1/policy                      transparency: what is allowed/blocked
 POST /api/v1/admin/kill-switch           token-protected halt/resume
@@ -42,6 +43,7 @@ from .models import (
     KillSwitchRequest,
     MessageOut,
     NoteCreate,
+    NoteDeleteResponse,
     NoteOut,
     NoteSearchResponse,
     VoiceSpeakRequest,
@@ -246,6 +248,22 @@ def build_router() -> APIRouter:
         query = q.strip()
         rows = st.db.search_notes(query, limit) if query else st.db.list_notes(limit)
         return NoteSearchResponse(query=query, count=len(rows), notes=[NoteOut(**n) for n in rows])
+
+    @router.delete("/api/v1/notes/{note_id}", response_model=NoteDeleteResponse, tags=["notes"])
+    async def delete_note(note_id: str, request: Request) -> NoteDeleteResponse:
+        """Revoke one memory, permanently (blueprint §7: consent & retention).
+
+        The audit event stores the note id only — the right to delete a
+        memory includes not keeping a copy of it in the log.
+        """
+        st = request.app.state
+        _require_policy(request, "notes.delete")
+        if not st.db.delete_note(note_id):
+            raise HTTPException(
+                status_code=404, detail={"error": "unknown_note", "note_id": note_id}
+            )
+        st.db.record_event(trace_id_ctx.get(), "note_deleted", {"note_id": note_id})
+        return NoteDeleteResponse(note_id=note_id, deleted=True)
 
     # -- memory (v0.3, beat 1): ranked evidence for a question ----------------
     @router.get("/api/v1/memory/evidence", response_model=EvidenceResponse, tags=["memory"])

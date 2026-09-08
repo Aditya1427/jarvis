@@ -38,6 +38,11 @@ capabilities:
     decision: allow
     note: "v0.3: rank approved user notes into evidence with source ids; also gates evidence injection into chat (denial degrades chat to no-memory, never blocks it). Read-only; audit stores metadata (ids, counts), never question text or note contents."
 
+  notes.delete:
+    risk: medium
+    decision: allow
+    note: "v0.3 beat 3: revoke a memory permanently (consent & retention, blueprint §7). Destructive but user-owned; the UI adds a confirmation dialog — no silent consequential actions. Audit stores the note id only."
+
   voice.transcribe:
     risk: low
     decision: allow

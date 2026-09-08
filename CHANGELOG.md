@@ -28,6 +28,15 @@ what shipped, what it needs permission-wise, how to undo it, how we know it fail
 - Kill switch `memory_enabled` (default on) and `memory_evidence_limit`
   (default 3). If `memory.retrieve` is denied, chat degrades to no-memory
   instead of failing.
+- Memory beat 3 — consent & retention (blueprint §7):
+  `DELETE /api/v1/notes/{id}` revokes a memory permanently (policy
+  `notes.delete`, risk medium; audit `note_deleted` stores the id only —
+  the right to delete includes not keeping a copy in the log).
+- UI: 🗂 Memory panel (review + revoke with a confirmation dialog — no
+  silent consequential actions) and a 🧠 source badge on any reply that
+  used memory, rendering `memory_note_ids` (short ids).
+- Test `test_deleted_memory_is_honestly_forgotten` codifies the v0.3
+  acceptance demo: seed → chat cites → delete → chat honestly forgets.
 
 ### Known limitation (deliberate)
 - Keyword overlap does not stem: "ship" will not match "shipped". Baseline

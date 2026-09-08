@@ -196,6 +196,17 @@ class Database:
             ).fetchall()
         return [self._note_dict(r) for r in rows]
 
+    def delete_note(self, note_id: str) -> bool:
+        """Revoke one memory, permanently. True if a row was actually removed.
+
+        Deletion is real, not soft (blueprint §7: consent & retention). The
+        evidence seam reads this same table, so a deleted note can never be
+        surfaced again — memory you cannot revoke is a liability.
+        """
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute("DELETE FROM notes WHERE note_id = ?", (note_id,))
+            return cur.rowcount > 0
+
     # -- audit events ----------------------------------------------------------
     def record_event(self, trace_id: str | None, event_type: str, detail: dict | None = None) -> None:
         with closing(self._connect()) as conn, conn:

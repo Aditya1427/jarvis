@@ -37,6 +37,16 @@
   .speak { background:none; border:none; color:var(--muted); padding:0 4px; margin-left:8px;
            cursor:pointer; font-size:13px; }
   .speak:disabled { opacity:.4; cursor:wait; }
+  /* ---- v0.3 beat 3: memory review & revoke panel ---- */
+  #memPanel { border-top:1px solid #1c2733; background:var(--panel); padding:6px 18px; }
+  #memPanel summary { cursor:pointer; font-size:12.5px; color:var(--muted); user-select:none; }
+  .memlist { max-height:180px; overflow-y:auto; margin-top:8px; display:flex;
+             flex-direction:column; gap:6px; }
+  .memrow { display:flex; align-items:center; gap:8px; font-size:12.5px; }
+  .meminfo { flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .memdel { background:none; border:1px solid #7f1d1d; color:#f87171; border-radius:8px;
+            padding:2px 9px; font-size:12px; }
+  .memdel:disabled { opacity:.4; cursor:wait; }
 </style>
 </head>
 <body>
@@ -53,6 +63,11 @@
 policy check &rarr; SQLite session &rarr; model adapter &rarr; audit event.
 <span class="meta">v0.1 &bull; text only &bull; every reply shows its trace id</span></div>
 </div>
+
+<details id="memPanel">
+  <summary>&#128451; Memory &mdash; review &amp; revoke (<span id="memCount">?</span>)</summary>
+  <div id="memList" class="memlist"></div>
+</details>
 
 <form id="form">
   <input id="input" type="text" placeholder="Message Jarvis&hellip;" autocomplete="off" maxlength="4000">
@@ -153,6 +168,10 @@ form.addEventListener('submit', async (e) => {
       pending.textContent = data.reply;
       setMeta(pending, 'trace ' + data.trace_id + ' \u00b7 ' + data.model +
                        ' \u00b7 ' + data.latency_ms + ' ms');
+      if (data.memory_note_ids && data.memory_note_ids.length) {
+        setMeta(pending, '\u{1F9E0} answered from memory: ' +
+                data.memory_note_ids.map((id) => id.slice(0, 8)).join(' \u00b7 '));
+      }
       addSpeakButton(pending, data.reply);
     }
   } catch (err) {
@@ -216,6 +235,53 @@ mic.addEventListener('click', async () => {
     addMsg('bot', 'Microphone unavailable: ' + err + '.' + secureContextHint()).classList.add('error');
   }
 });
+
+// ---- memory review & revoke (v0.3 beat 3): consent + retention in the UI ----
+const memPanel = document.getElementById('memPanel');
+memPanel.addEventListener('toggle', () => { if (memPanel.open) loadMemory(); });
+
+async function loadMemory() {
+  const list = document.getElementById('memList');
+  list.textContent = 'loading…';
+  try {
+    const r = await fetch('/api/v1/notes?limit=100');
+    const d = await r.json();
+    document.getElementById('memCount').textContent = d.count;
+    list.textContent = '';
+    if (!d.count) {
+      list.textContent = 'No memories stored. POST /api/v1/notes (or ask Jarvis to remember something in a later version).';
+      return;
+    }
+    d.notes.forEach((n) => {
+      const row = document.createElement('div'); row.className = 'memrow';
+      const info = document.createElement('span'); info.className = 'meminfo';
+      info.title = n.text;                       // full text on hover
+      info.textContent = n.text.slice(0, 110) + (n.text.length > 110 ? '…' : '') +
+                         '   [' + n.tags.join(', ') + '] · id ' + n.note_id.slice(0, 8);
+      const del = document.createElement('button');
+      del.type = 'button'; del.className = 'memdel'; del.textContent = '✖';
+      del.title = 'Revoke this memory permanently';
+      del.addEventListener('click', async () => {
+        // No silent consequential actions (blueprint §4): destructive acts get
+        // a human confirmation dialog first.
+        if (!confirm('Delete this memory PERMANENTLY?\n\n' + n.text.slice(0, 160))) return;
+        del.disabled = true;
+        try {
+          const rr = await fetch('/api/v1/notes/' + n.note_id, { method: 'DELETE' });
+          if (!rr.ok) throw new Error('HTTP ' + rr.status);
+          loadMemory();                          // re-render from server truth
+        } catch (err) {
+          alert('Delete failed: ' + err);
+          del.disabled = false;
+        }
+      });
+      row.appendChild(info); row.appendChild(del);
+      list.appendChild(row);
+    });
+  } catch (e) {
+    list.textContent = 'Memory unavailable: ' + e;
+  }
+}
 </script>
 </body>
 </html>
