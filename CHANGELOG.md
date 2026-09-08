@@ -4,6 +4,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
 what shipped, what it needs permission-wise, how to undo it, how we know it failed.
 
+## [0.2.1] — in progress
+
+### Fixed
+- Voice service `POST /tts` returned 422 for every well-formed request:
+  `TtsRequest` was defined inside `create_app()`, so with
+  `from __future__ import annotations` FastAPI could not resolve the hint in
+  the module globals and silently bound `req` as a *query* parameter. Class
+  moved to module level; new regression test boots the real voice app and
+  asserts a JSON body is accepted (503 model-missing, never 422).
+  Undo: `git revert` this commit. Failure signal: the new test goes red.
+
 ## [0.2.0] — in progress
 
 ### Added

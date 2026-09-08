@@ -48,6 +48,20 @@ class VoiceSettings(BaseSettings):
     tts_model_path: str = "models/piper/en_US-lessac-medium.onnx"
 
 
+class TtsRequest(BaseModel):
+    """Body of POST /tts.
+
+    MUST live at module level: with ``from __future__ import annotations``,
+    FastAPI resolves the ``req: TtsRequest`` hint in the *module globals*.
+    A class defined inside create_app() is invisible there, FastAPI fails to
+    see a Pydantic model, and silently downgrades the parameter to a query
+    param -> every well-formed JSON body 422s (caught by step-6 probe,
+    regression-tested in tests/test_voice_tts_binding.py).
+    """
+
+    text: str = Field(min_length=1, max_length=4000)
+
+
 def create_app(settings: VoiceSettings | None = None) -> FastAPI:
     settings = settings or VoiceSettings()
 
@@ -120,9 +134,6 @@ def create_app(settings: VoiceSettings | None = None) -> FastAPI:
             "language": info.language,
             "language_probability": round(getattr(info, "language_probability", 0.0), 2),
         }
-
-    class TtsRequest(BaseModel):
-        text: str = Field(min_length=1, max_length=4000)
 
     @app.post("/tts")
     async def tts(req: TtsRequest) -> Response:
