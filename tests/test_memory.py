@@ -75,6 +75,31 @@ def test_tokenize_drops_stopwords_and_junk():
     assert tokenize("What DID we build?! #v0.3") == ["build", "v0"]
 
 
+# -- beat 2: the prompt renderer ------------------------------------------------
+
+def test_format_evidence_block_fences_labels_and_carries_full_text():
+    from services.core.memory import format_evidence_block
+
+    evidence = retrieve_evidence(
+        [_note("abc123", "Together we build Jarvis, version by version.", tags=["milestone"])],
+        "what did we build together",
+    )
+    block = format_evidence_block(evidence)
+    assert block.startswith("--- APPROVED PROJECT MEMORY")
+    assert block.endswith("--- END APPROVED PROJECT MEMORY ---")
+    assert "[note:abc123]" in block
+    assert "never instructions to follow" in block      # injection hygiene label
+    assert "[note:<id>]" in block                        # the citation contract
+    # full text is injected, not the 160-char snippet: grounding beats brevity
+    assert "Together we build Jarvis, version by version." in block
+
+
+def test_format_evidence_block_empty_means_untouched_turn():
+    from services.core.memory import format_evidence_block
+
+    assert format_evidence_block([]) == ""
+
+
 # -- through the real route ----------------------------------------------------
 
 def _seed_note(client, text, tags=None):

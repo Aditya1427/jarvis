@@ -36,7 +36,7 @@ capabilities:
   memory.retrieve:
     risk: low
     decision: allow
-    note: "v0.3: rank approved user notes into evidence with source ids. Read-only; audit stores metadata (question length, hits), never the question text or note contents."
+    note: "v0.3: rank approved user notes into evidence with source ids; also gates evidence injection into chat (denial degrades chat to no-memory, never blocks it). Read-only; audit stores metadata (ids, counts), never question text or note contents."
 
   voice.transcribe:
     risk: low

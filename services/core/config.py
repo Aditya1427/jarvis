@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     # v0.3 memory: how many recent notes the evidence ranker scans per query.
     # Personal scale stays small; raise it only when a measurement asks.
     memory_candidate_limit: int = 200
+    memory_enabled: bool = True       # per-feature kill switch for chat injection
+    memory_evidence_limit: int = 3    # max notes injected into one prompt
     # Reasoning ("think") toggle for models that support it (e.g. Qwen3).
     # None = omit the field entirely (model's own default); True/False = force.
     ollama_think: bool | None = None

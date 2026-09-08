@@ -32,6 +32,9 @@ class ChatResponse(BaseModel):
     backend: str
     latency_ms: int
     created_at: str
+    # v0.3 beat 2 — provenance transparency: which notes the model saw.
+    # Default keeps old clients/tests working; the UI grows sources in beat 3.
+    memory_note_ids: list[str] = Field(default_factory=list)
 
 
 class MessageOut(BaseModel):

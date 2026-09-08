@@ -18,6 +18,17 @@ what shipped, what it needs permission-wise, how to undo it, how we know it fail
 - Setting `memory_candidate_limit` (default 200): how many recent notes the
   ranker scans per query.
 
+- Memory beat 2 — chat consults the seam before answering: top hits are
+  injected as a fenced "APPROVED PROJECT MEMORY" data block (prompt-injection
+  hygiene: facts to use, never instructions to follow) carrying the citation
+  contract — `[note:<id>]` or an honest "no source". The raw message is what
+  gets persisted; the augmented turn never touches the database.
+  `ChatResponse.memory_note_ids` exposes what the model saw; audit event
+  `memory.injected` records note ids + hit count (never note text).
+- Kill switch `memory_enabled` (default on) and `memory_evidence_limit`
+  (default 3). If `memory.retrieve` is denied, chat degrades to no-memory
+  instead of failing.
+
 ### Known limitation (deliberate)
 - Keyword overlap does not stem: "ship" will not match "shipped". Baseline
   first; FTS5/embeddings when measurements ask for them.

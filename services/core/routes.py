@@ -31,7 +31,7 @@ from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Resp
 
 from .db import now_utc
 from .logging_setup import trace_id_ctx
-from .memory import retrieve_evidence
+from .memory import format_evidence_block, retrieve_evidence
 from .model_backend import generate_reply
 from .models import (
     ChatRequest,
@@ -148,7 +148,22 @@ def build_router() -> APIRouter:
         if history and history[-1] == ("user", body.message):
             history = history[:-1]
 
-        reply = await generate_reply(st.settings, st.system_prompt, history, body.message)
+        # 5b. Memory (v0.3 beat 2): retrieve approved evidence for THIS message.
+        # Degrades gracefully — kill-switched off or policy-denied means chat
+        # still works, just without memory (amnesiac, not broken). The raw
+        # message was persisted in step 4; the augmented turn below never
+        # touches the database: evidence is derived, so it stays derivable.
+        evidence: list[dict] = []
+        if st.settings.memory_enabled and st.policy.check("memory.retrieve").decision == "allow":
+            evidence = retrieve_evidence(
+                st.db.list_notes(limit=st.settings.memory_candidate_limit),
+                body.message,
+                limit=st.settings.memory_evidence_limit,
+            )
+        block = format_evidence_block(evidence)
+        user_turn = f"{body.message}\n\n{block}" if block else body.message
+
+        reply = await generate_reply(st.settings, st.system_prompt, history, user_turn)
 
         # 6. Persist the answer + audit event, return a typed response.
         st.db.add_message(
@@ -166,6 +181,13 @@ def build_router() -> APIRouter:
                 "latency_ms": reply.latency_ms,
             },
         )
+        if evidence:
+            # Provenance audit: WHICH notes the model saw, by id — never their text.
+            st.db.record_event(
+                trace_id,
+                "memory.injected",
+                {"hits": len(evidence), "note_ids": [e["note_id"] for e in evidence]},
+            )
         log.info(
             "chat completed",
             extra={
@@ -184,6 +206,7 @@ def build_router() -> APIRouter:
             backend=reply.backend,
             latency_ms=reply.latency_ms,
             created_at=now_utc(),
+            memory_note_ids=[e["note_id"] for e in evidence],
         )
 
     @router.get(
