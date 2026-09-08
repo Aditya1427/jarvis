@@ -33,6 +33,11 @@ capabilities:
     decision: allow
     note: "Explicit user-created project notes only; not model-auto-memory (v0.3)."
 
+  memory.retrieve:
+    risk: low
+    decision: allow
+    note: "v0.3: rank approved user notes into evidence with source ids. Read-only; audit stores metadata (question length, hits), never the question text or note contents."
+
   voice.transcribe:
     risk: low
     decision: allow

@@ -4,7 +4,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
 what shipped, what it needs permission-wise, how to undo it, how we know it failed.
 
-## [0.2.1] — in progress
+## [0.3.0] — in progress
+
+### Added
+- Memory beat 1 — retrieval seam `services/core/memory.py`: ranks approved
+  notes against a question by keyword overlap (pure function, unit-tested;
+  the engine is swappable behind the seam, same rule as STT / DR-006).
+  Every hit carries its `note_id` + snippet: memory without provenance is
+  rumour.
+- `GET /api/v1/memory/evidence?q=…&limit=…` — new policy capability
+  `memory.retrieve` (read-only). Audit event `memory.searched` stores
+  metadata only (question length, hit count) — never the question text.
+- Setting `memory_candidate_limit` (default 200): how many recent notes the
+  ranker scans per query.
+
+### Known limitation (deliberate)
+- Keyword overlap does not stem: "ship" will not match "shipped". Baseline
+  first; FTS5/embeddings when measurements ask for them.
+
+## [0.2.1] — released (voice chain green; tagged)
 
 ### Fixed
 - Voice service `POST /tts` returned 422 for every well-formed request:
@@ -15,7 +33,7 @@ what shipped, what it needs permission-wise, how to undo it, how we know it fail
   asserts a JSON body is accepted (503 model-missing, never 422).
   Undo: `git revert` this commit. Failure signal: the new test goes red.
 
-## [0.2.0] — in progress
+## [0.2.0] — released (v0.2 DoD closed: ears + voice, measured, tagged)
 
 ### Added
 - Voice microservice (`services/voice`, faster-whisper on the Mac) with

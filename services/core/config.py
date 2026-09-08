@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:1.5b"
     request_timeout_s: float = 60.0
     history_max_messages: int = 10  # how much conversation context we resend
+    # v0.3 memory: how many recent notes the evidence ranker scans per query.
+    # Personal scale stays small; raise it only when a measurement asks.
+    memory_candidate_limit: int = 200
     # Reasoning ("think") toggle for models that support it (e.g. Qwen3).
     # None = omit the field entirely (model's own default); True/False = force.
     ollama_think: bool | None = None

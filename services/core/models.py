@@ -77,6 +77,21 @@ class NoteSearchResponse(BaseModel):
     notes: list[NoteOut]
 
 
+# --- memory (v0.3): ranked evidence with provenance ---------------------------
+class EvidenceItem(BaseModel):
+    note_id: str          # the citation handle: [note:<id>]
+    score: float          # fraction of question content-words covered
+    snippet: str          # one-line preview of the note text
+    tags: list[str]
+    updated_at: str
+
+
+class EvidenceResponse(BaseModel):
+    question: str
+    count: int
+    evidence: list[EvidenceItem]
+
+
 # --- health & admin -------------------------------------------------------------
 class HealthResponse(BaseModel):
     status: str  # ok | degraded | halted

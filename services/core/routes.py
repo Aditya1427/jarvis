@@ -7,6 +7,7 @@ POST /api/v1/chat                        send a message, get a reply (sessions)
 GET  /api/v1/sessions/{id}/messages      inspect a conversation
 POST /api/v1/notes                       save a project note
 GET  /api/v1/notes?q=...                 keyword search over notes
+GET  /api/v1/memory/evidence?q=...       ranked notes + source ids (v0.3 memory)
 GET  /api/v1/policy                      transparency: what is allowed/blocked
 POST /api/v1/admin/kill-switch           token-protected halt/resume
 
@@ -30,10 +31,13 @@ from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Resp
 
 from .db import now_utc
 from .logging_setup import trace_id_ctx
+from .memory import retrieve_evidence
 from .model_backend import generate_reply
 from .models import (
     ChatRequest,
     ChatResponse,
+    EvidenceItem,
+    EvidenceResponse,
     HealthResponse,
     KillSwitchRequest,
     MessageOut,
@@ -219,6 +223,32 @@ def build_router() -> APIRouter:
         query = q.strip()
         rows = st.db.search_notes(query, limit) if query else st.db.list_notes(limit)
         return NoteSearchResponse(query=query, count=len(rows), notes=[NoteOut(**n) for n in rows])
+
+    # -- memory (v0.3, beat 1): ranked evidence for a question ----------------
+    @router.get("/api/v1/memory/evidence", response_model=EvidenceResponse, tags=["memory"])
+    async def memory_evidence(
+        request: Request,
+        q: str = Query(min_length=1, max_length=500, description="The question to find sources for."),
+        limit: int = Query(default=3, ge=1, le=10, description="Max evidence items."),
+    ) -> EvidenceResponse:
+        """Rank approved notes against a question; every hit carries its id.
+
+        Read-only. The audit event stores metadata only (question length,
+        hit count) — the question itself is user data, and user data does
+        not get copied into a second table just because we logged a call.
+        """
+        st = request.app.state
+        trace_id = trace_id_ctx.get()
+        _require_policy(request, "memory.retrieve")
+        candidates = st.db.list_notes(limit=st.settings.memory_candidate_limit)
+        evidence = retrieve_evidence(candidates, q, limit=limit)
+        st.db.record_event(
+            trace_id, "memory.searched",
+            {"q_chars": len(q), "hits": len(evidence), "limit": limit},
+        )
+        return EvidenceResponse(
+            question=q, count=len(evidence), evidence=[EvidenceItem(**e) for e in evidence]
+        )
 
     # -- voice (v0.2): push-to-talk transcription proxy -------------------------
     @router.post("/api/v1/voice/transcribe", tags=["voice"])
