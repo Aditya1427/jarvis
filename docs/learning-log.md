@@ -113,6 +113,31 @@ This file is committed — the log is part of the deliverable.
   And the capstone: bytes travel by file, not by paste — a 150-line heredoc
   lost its middle and mangled an emoji in a terminal paste buffer.
 - **Decided:** DR-008 — Tailscale mesh (both ends dial out; E2E encrypted;
-  coordination plane sees metadata only). Awaiting ratification + install.
-- **Next:** Tailscale on Dell + Mac → tailnet addresses in ssh config and
-  service URLs → hotspot acceptance test.
+  coordination plane sees metadata only). Ratified by commit 2026-09-09;
+  installed and field-verified 2026-09-10 (see next entry).
+- **Next:** v0.4 tool gateway — Jarvis stops answering and starts doing.
+
+## 2026-09-10 — BL-1 closed: Jarvis answers from outside the wall
+
+Field test, in Aditya's words: "connected with hotspot and jarvis and
+home-server both are running fine every feature is running fine even voice."
+
+- **Shipped:** tailscaled (Dell, systemd) + Tailscale app (Mac); ssh alias and
+  the core's voice/Ollama URLs repointed at tailnet IPs (100.66.11.86 /
+  100.92.79.110); `tailscale serve --bg 8000` → real Let's Encrypt TLS on
+  https://home-server.tail5120f7.ts.net, tailnet-only. Hotspot: ssh ✅ UI ✅
+  voice ✅ over the DERP blr relay — slow-but-complete is a pass.
+- **Lessons that stuck:**
+  - Control plane ≠ data plane: console-green while a macOS consent gate
+    (system extension) kept packets from flowing. The human was the fix.
+  - Read install caveats aloud — the kext warning was the oracle.
+  - MagicDNS name ≠ tailnet label; serve printed the true URL while a
+    guessed name 000'd. When a tool prints the answer, stop deriving it.
+  - Jitter vs loss: LAN ICMP 0% loss but 37–213 ms = a bad road; UDP reports
+    it as loss, TCP as slowness. Numbers parked in BL-3, Ethernet experiment
+    queued.
+  - One-time login URLs kept tokens out of shell history and chat — minimum
+    disclosure, round three.
+- **Next:** v0.4 tool gateway (registry + typed schemas + dry-run; policy
+  engine gains confirm decisions and approval tables). The biggest
+  safety-critical milestone left; it gets an unrushed start.

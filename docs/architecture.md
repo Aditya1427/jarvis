@@ -115,7 +115,9 @@ exist, their keys, relay choice) but never payloads — the blueprint protects
 `100.64/10` tailnet address + MagicDNS name, which dissolves LAN-DHCP
 fragility for remote use; `tailscale cert` gives real TLS for tailnet names,
 satisfying §9's HTTPS rule while exposing nothing; Dell and Mac each run a
-client; acceptance = BL-1's hotspot round trip. Revisit if: the ISP ever offers
+client; acceptance = BL-1's hotspot round trip — PASSED 2026-09-10 from a
+phone hotspot (ssh, HTTPS UI, full voice round trip via DERP relay);
+ratified by commit 2026-09-09. Revisit if: the ISP ever offers
 a genuine public/static IP, or we adopt a VPS for other reasons — the seams are
 the tailnet addresses in `~/.ssh/config` and service URLs, so a later swap to a
 pure-WireGuard star is configuration, not surgery.
@@ -135,9 +137,11 @@ pure-WireGuard star is configuration, not surgery.
 
 ## What changes next
 
-- **BL-1 remote access (in progress):** Tailscale clients on Dell + Mac per
-  DR-008; tailnet addresses in `~/.ssh/config` and service URLs; `tailscale
-  cert` for the §9 HTTPS line; acceptance = the hotspot round trip.
+- **BL-1 remote access — CLOSED 2026-09-10:** Tailscale mesh live per DR-008
+  (Dell + Mac); tailnet addresses in `~/.ssh/config` and service URLs;
+  `tailscale serve` TLS on https://home-server.tail5120f7.ts.net (tailnet-
+  only); hotspot acceptance passed (ssh, UI, voice). Home Wi-Fi jitter
+  parked in BL-3 with its numbers; Dell-on-Ethernet experiment queued.
 - **v0.4 tools:** tool registry with typed schemas + dry-run; policy engine gains
   `confirm` decisions and an `approval_requests` table. The biggest
   safety-critical milestone left; it gets an unrushed start.
