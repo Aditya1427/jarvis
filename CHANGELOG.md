@@ -4,7 +4,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
 what shipped, what it needs permission-wise, how to undo it, how we know it failed.
 
-## [0.3.0] — in progress
+## [0.3.0] — released (evidence-backed memory: retrieval seam, fenced citations, consent & retention)
 
 ### Added
 - Memory beat 1 — retrieval seam `services/core/memory.py`: ranks approved
