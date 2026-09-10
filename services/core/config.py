@@ -38,7 +38,7 @@ class Settings(BaseSettings):
 
     # --- storage & prompts ----------------------------------------------
     db_path: Path = PROJECT_ROOT / "data" / "jarvis.db"
-    system_prompt_path: Path = PROJECT_ROOT / "prompts" / "system_v1.md"
+    system_prompt_path: Path = PROJECT_ROOT / "prompts" / "system_v2_tools.md"
     policy_path: Path = PROJECT_ROOT / "policies" / "policy.yaml"
 
     # --- model backend ----------------------------------------------------

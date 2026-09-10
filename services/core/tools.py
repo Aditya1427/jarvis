@@ -28,8 +28,11 @@ Design notes (teaching)
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from .db import now_utc
 
 log = logging.getLogger("jarvis.tools")
 
@@ -268,3 +271,138 @@ def build_registry(state: Any) -> ToolRegistry:
         handler=memory_note,
     ))
     return registry
+
+
+@dataclass
+class GatewayOutcome:
+    """Uniform verdict from the gateway, whoever asked — HTTP client or
+    the model itself. One shape so one set of rules serves every caller."""
+
+    status: str  # ok | dry_run | denied | error | confirmation_required
+    risk: str = "unknown"
+    capability: str = ""
+    summary: str = ""
+    detail: dict | None = None
+    reason: str | None = None
+    approval_id: str | None = None
+    expires_at: str | None = None
+    problems: list[str] = field(default_factory=list)
+
+
+def gateway_run(
+    state: Any,
+    trace_id: str | None,
+    tool_name: str,
+    params: dict,
+    dry_run: bool = False,
+    approval_id: str | None = None,
+) -> GatewayOutcome:
+    """The single implementation of the three gates.
+
+    The HTTP route AND the chat orchestrator both call this, so a
+    model-proposed action has exactly the same rights as a curl: none
+    beyond registration, policy, schema — and for 'confirm' tools, a
+    human. Safety logic that lives in one place cannot drift.
+    """
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    registry = state.tools
+    spec = registry.get(tool_name)
+    input_json = _json.dumps(params, default=str, sort_keys=True)
+
+    # Gate 1: registration. Unknown names are denied, not errored.
+    if spec is None:
+        try:
+            registry.run(state, trace_id, tool_name, params, dry_run)
+        except ToolError:
+            pass
+        return GatewayOutcome(
+            "denied", summary="tool_not_registered",
+            reason="tool is not in the registry; deny by default")
+
+    # Gate 2: policy, decided in data, recorded verbatim.
+    decision = state.policy.check(spec.capability)
+    state.db.record_policy_decision(
+        trace_id, spec.capability, decision.decision,
+        decision.note or "tool gateway policy gate", state.policy.version)
+    state.db.record_event(trace_id, "policy_decision", {
+        "capability": spec.capability, "decision": decision.decision,
+        "risk": decision.risk, "via": "tool_gateway"})
+    if decision.decision in ("block", "deny"):
+        state.db.record_tool_call(trace_id, spec.name, input_json,
+                                  int(dry_run), "denied", f"policy:{decision.decision}")
+        return GatewayOutcome("denied", risk=decision.risk, capability=spec.capability,
+                              summary=f"policy:{decision.decision}", reason=decision.note)
+
+    # The kill switch pauses tool actions with everything else.
+    if state.kill_switch:
+        state.db.record_tool_call(trace_id, spec.name, input_json,
+                                  int(dry_run), "denied", "kill_switch")
+        return GatewayOutcome("denied", risk=spec.risk, capability=spec.capability,
+                              summary="kill_switch",
+                              reason="kill switch active: tool actions are paused")
+
+    # Gate 2b: 'confirm' — the human gate (fresh, matching, unexpired, single-use).
+    if decision.decision == "confirm":
+        if dry_run:
+            state.db.record_tool_call(trace_id, spec.name, input_json, 1, "dry_run",
+                                      "preview only; handler not called")
+            return GatewayOutcome("dry_run", risk=spec.risk, capability=spec.capability,
+                                  summary="preview only; handler not called",
+                                  detail=spec.preview(params))
+        if not approval_id:
+            aid = uuid.uuid4().hex
+            expires_at = (datetime.now(timezone.utc)
+                          + timedelta(seconds=state.settings.approval_ttl_s)
+                          ).isoformat(timespec="seconds")
+            state.db.create_approval(aid, trace_id, spec.name, input_json,
+                                     spec.risk, expires_at)
+            state.db.record_tool_call(trace_id, spec.name, input_json, 0,
+                                      "confirmation_required", f"approval {aid} filed")
+            state.db.record_event(trace_id, "approval_requested", {
+                "approval_id": aid, "tool": spec.name,
+                "risk": spec.risk, "expires_at": expires_at})
+            return GatewayOutcome("confirmation_required", risk=spec.risk,
+                                  capability=spec.capability,
+                                  summary="human confirmation required",
+                                  detail=spec.preview(params), reason=decision.note,
+                                  approval_id=aid, expires_at=expires_at)
+        approval = state.db.get_approval(approval_id)
+        refusal = None
+        if approval is None:
+            refusal = "approval_not_found"
+        elif approval["tool_name"] != spec.name or approval["input_json"] != input_json:
+            refusal = "approval_mismatch"
+        elif approval["status"] in ("pending", "approved") and approval["expires_at"] <= now_utc():
+            state.db.set_approval_status(approval["approval_id"], "expired")
+            refusal = "approval_expired"
+        elif approval["status"] == "pending":
+            refusal = "approval_pending"
+        elif approval["status"] == "approved":
+            refusal = None
+        else:
+            refusal = f"approval_{approval['status']}"
+        if refusal:
+            state.db.record_tool_call(trace_id, spec.name, input_json, 0,
+                                      "denied", refusal)
+            return GatewayOutcome("denied", risk=spec.risk, capability=spec.capability,
+                                  summary=refusal, reason=refusal.replace("_", " "),
+                                  approval_id=approval_id)
+        state.db.set_approval_status(approval["approval_id"], "consumed")
+        state.db.record_event(trace_id, "approval_consumed",
+                              {"approval_id": approval["approval_id"], "tool": spec.name})
+
+    # Gate 3 + handler. Schema failures become denials with the problems
+    # listed; the HTTP layer upgrades them to 422, chat narrates them.
+    try:
+        outcome = registry.run(state, trace_id, spec.name, params, dry_run)
+    except ToolError as exc:
+        if exc.kind == "schema_invalid":
+            return GatewayOutcome("denied", risk=spec.risk, capability=spec.capability,
+                                  summary="schema_invalid",
+                                  reason="; ".join(exc.problems), problems=exc.problems)
+        raise
+    return GatewayOutcome(outcome.status, risk=spec.risk, capability=spec.capability,
+                          summary=outcome.summary, detail=outcome.detail,
+                          reason=outcome.reason)

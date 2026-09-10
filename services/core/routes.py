@@ -30,10 +30,10 @@ import logging
 import secrets
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Response, UploadFile
 
+from .actions import act_on_proposal, parse_proposed_action
 from .db import now_utc
 from .logging_setup import trace_id_ctx
 from .memory import format_evidence_block, retrieve_evidence
@@ -57,7 +57,7 @@ from .models import (
     ToolSpecOut,
     VoiceSpeakRequest,
 )
-from .tools import ToolError
+from .tools import ToolError, gateway_run
 from .voice_client import VoiceBackendError, speak_text, transcribe_audio
 
 log = logging.getLogger("jarvis.routes")
@@ -177,9 +177,27 @@ def build_router() -> APIRouter:
 
         reply = await generate_reply(st.settings, st.system_prompt, history, user_turn)
 
+        # 5c. v0.4 beat 3: the model may PROPOSE one action. Proposals are
+        # parsed, never trusted: they enter the same three gates as any
+        # HTTP tool run (gateway_run), and the verdict is narrated into
+        # the persisted reply so history shows proposal AND outcome.
+        proposal = parse_proposed_action(reply.text)
+        action_info: dict | None = None
+        reply_text = reply.text
+        if proposal is not None:
+            outcome, line = act_on_proposal(st, trace_id, proposal)
+            reply_text = f"{reply.text}\n\n{line}"
+            action_info = {
+                "tool": proposal["tool"],
+                "status": outcome.status,
+                "summary": outcome.summary,
+                "approval_id": outcome.approval_id,
+                "expires_at": outcome.expires_at,
+            }
+
         # 6. Persist the answer + audit event, return a typed response.
         st.db.add_message(
-            trace_id, session_id, "assistant", reply.text,
+            trace_id, session_id, "assistant", reply_text,
             model=reply.model, latency_ms=reply.latency_ms,
         )
         st.db.touch_session(session_id)
@@ -213,9 +231,10 @@ def build_router() -> APIRouter:
         return ChatResponse(
             session_id=session_id,
             trace_id=trace_id,
-            reply=reply.text,
+            reply=reply_text,
             model=reply.model,
             backend=reply.backend,
+            action=action_info,
             latency_ms=reply.latency_ms,
             created_at=now_utc(),
             memory_note_ids=[e["note_id"] for e in evidence],
@@ -390,150 +409,22 @@ def build_router() -> APIRouter:
 
     @router.post("/api/v1/tools/run", response_model=ToolRunResponse, tags=["tools"])
     async def run_tool(body: ToolRunRequest, request: Request) -> ToolRunResponse:
-        """Gate 1 registration → gate 2 policy → gate 3 schema → handler.
-        Every branch (including refusals) lands in the audit tables."""
+        """Thin HTTP shell over gateway_run: the gates live in tools.py so
+        the chat orchestrator and this endpoint can never drift apart."""
         st = request.app.state
         trace = trace_id_ctx.get()
-        spec = st.tools.get(body.tool)
-
-        # Gate 1: registration. Unknown names are denied, not errored: an
-        # attacker probing for tools learns nothing but "no".
-        if spec is None:
-            try:
-                st.tools.run(st, trace, body.tool, body.input, body.dry_run)
-            except ToolError:
-                pass
-            return ToolRunResponse(
-                tool=body.tool, status="denied", dry_run=body.dry_run,
-                risk="unknown", capability="", summary="tool_not_registered",
-                reason="tool is not in the registry; deny by default",
-                trace_id=trace,
+        outcome = gateway_run(st, trace, body.tool, body.input, body.dry_run, body.approval_id)
+        if outcome.status == "denied" and outcome.summary == "schema_invalid":
+            raise HTTPException(
+                status_code=422,
+                detail={"error": "schema_invalid", "problems": outcome.problems},
             )
-
-        # Gate 2: policy, decided in data (policy.yaml), recorded verbatim.
-        decision = st.policy.check(spec.capability)
-        st.db.record_policy_decision(
-            trace, spec.capability, decision.decision,
-            decision.note or "tool gateway policy gate", st.policy.version,
-        )
-        st.db.record_event(trace, "policy_decision", {
-            "capability": spec.capability, "decision": decision.decision,
-            "risk": decision.risk, "via": "tool_gateway",
-        })
-        if decision.decision in ("block", "deny"):
-            # 'confirm' is not a refusal — it is a detour through a human,
-            # handled below. Only block/deny end here.
-            st.db.record_tool_call(
-                trace, spec.name, json.dumps(body.input, default=str),
-                int(body.dry_run), "denied", f"policy:{decision.decision}",
-            )
-            return ToolRunResponse(
-                tool=spec.name, status="denied", dry_run=body.dry_run,
-                risk=decision.risk, capability=spec.capability,
-                summary=f"policy:{decision.decision}", reason=decision.note,
-                trace_id=trace,
-            )
-
-        # The kill switch pauses tool actions with everything else.
-        if st.kill_switch:
-            st.db.record_tool_call(
-                trace, spec.name, json.dumps(body.input, default=str),
-                int(body.dry_run), "denied", "kill_switch",
-            )
-            return ToolRunResponse(
-                tool=spec.name, status="denied", dry_run=body.dry_run,
-                risk=spec.risk, capability=spec.capability,
-                summary="kill_switch",
-                reason="kill switch active: tool actions are paused",
-                trace_id=trace,
-            )
-
-        # Gate 2b: 'confirm' — the human gate. A confirmation-required tool
-        # never runs on first contact: we file an approval request with an
-        # expiry clock and return a preview. Only a retry carrying that
-        # exact approval id — same tool, same inputs, unexpired, unused —
-        # reaches the handler. (blueprint §4: no silent consequential
-        # actions; §19: approval_requests with expires_at.)
-        if decision.decision == "confirm":
-            input_json = json.dumps(body.input, default=str, sort_keys=True)
-            if body.dry_run:
-                # Simulation stays free: previewing a consequential tool is
-                # itself consequence-free.
-                st.db.record_tool_call(trace, spec.name, input_json, 1, "dry_run",
-                                       "preview only; handler not called")
-                return ToolRunResponse(
-                    tool=spec.name, status="dry_run", dry_run=True,
-                    risk=spec.risk, capability=spec.capability,
-                    summary="preview only; handler not called",
-                    detail=spec.preview(body.input), trace_id=trace,
-                )
-            if not body.approval_id:
-                approval_id = uuid.uuid4().hex
-                expires_at = (
-                    datetime.now(timezone.utc) + timedelta(seconds=st.settings.approval_ttl_s)
-                ).isoformat(timespec="seconds")
-                st.db.create_approval(approval_id, trace, spec.name, input_json,
-                                      spec.risk, expires_at)
-                st.db.record_tool_call(trace, spec.name, input_json, 0,
-                                       "confirmation_required",
-                                       f"approval {approval_id} filed")
-                st.db.record_event(trace, "approval_requested", {
-                    "approval_id": approval_id, "tool": spec.name,
-                    "risk": spec.risk, "expires_at": expires_at,
-                })
-                return ToolRunResponse(
-                    tool=spec.name, status="confirmation_required",
-                    dry_run=False, risk=spec.risk, capability=spec.capability,
-                    summary="human confirmation required",
-                    detail=spec.preview(body.input), reason=decision.note,
-                    approval_id=approval_id, expires_at=expires_at,
-                    trace_id=trace,
-                )
-            approval = st.db.get_approval(body.approval_id)
-            refusal = None
-            if approval is None:
-                refusal = "approval_not_found"
-            elif approval["tool_name"] != spec.name or approval["input_json"] != input_json:
-                refusal = "approval_mismatch"  # no bait-and-switch on approved inputs
-            elif approval["status"] in ("pending", "approved") and approval["expires_at"] <= now_utc():
-                # The clock bites undecided AND approved-but-unspent requests:
-                # a fresh approval means a recent one (blueprint §19 expires_at).
-                st.db.set_approval_status(approval["approval_id"], "expired")
-                refusal = "approval_expired"
-            elif approval["status"] == "pending":
-                refusal = "approval_pending"  # not decided yet: go ask the human
-            elif approval["status"] == "approved":
-                refusal = None  # fresh, matching, unexpired: proceed
-            else:
-                refusal = f"approval_{approval['status']}"  # denied | expired | consumed
-            if refusal:
-                st.db.record_tool_call(trace, spec.name, input_json, 0, "denied", refusal)
-                return ToolRunResponse(
-                    tool=spec.name, status="denied", dry_run=False,
-                    risk=spec.risk, capability=spec.capability,
-                    summary=refusal, reason=refusal.replace("_", " "),
-                    approval_id=body.approval_id, trace_id=trace,
-                )
-            # Single-use: consume before running so parallel retries cannot
-            # both spend the same approval.
-            st.db.set_approval_status(approval["approval_id"], "consumed")
-            st.db.record_event(trace, "approval_consumed",
-                               {"approval_id": approval["approval_id"], "tool": spec.name})
-
-        # Gates 3 + handler (schema errors surface as 422 with the problems).
-        try:
-            outcome = st.tools.run(st, trace, spec.name, body.input, body.dry_run)
-        except ToolError as exc:
-            if exc.kind == "schema_invalid":
-                raise HTTPException(
-                    status_code=422,
-                    detail={"error": "schema_invalid", "problems": exc.problems},
-                )
-            raise
         return ToolRunResponse(
-            tool=spec.name, status=outcome.status, dry_run=body.dry_run,
-            risk=spec.risk, capability=spec.capability, summary=outcome.summary,
-            detail=outcome.detail, reason=outcome.reason, trace_id=trace,
+            tool=body.tool, status=outcome.status, dry_run=body.dry_run,
+            risk=outcome.risk, capability=outcome.capability, summary=outcome.summary,
+            detail=outcome.detail, reason=outcome.reason,
+            approval_id=outcome.approval_id, expires_at=outcome.expires_at,
+            trace_id=trace,
         )
 
     # -- v0.4 approvals: the human confirmation surface -------------------------

@@ -79,6 +79,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.kill_switch = bool(settings.kill_switch_enabled)
     # v0.4 tool gateway: the whitelist of registered tools (deny by default).
     app.state.tools = build_registry(app.state)
+    # The model may only propose what the registry knows: the live catalogue
+    # is appended to the versioned system prompt at startup, so the prompt
+    # can never advertise a tool the gateway would refuse.
+    app.state.system_prompt += "\n\nRegistered tools (propose ONLY these):\n" + "\n".join(
+        f"- {s.name}: {s.description} "
+        f"input properties: {sorted(s.input_schema.get('properties', {}))} "
+        f"required: {s.input_schema.get('required', [])}"
+        for s in app.state.tools.list()
+    )
 
     # --- trace-id + request logging middleware --------------------------------
     @app.middleware("http")

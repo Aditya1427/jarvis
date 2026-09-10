@@ -35,6 +35,8 @@ class ChatResponse(BaseModel):
     # v0.3 beat 2 — provenance transparency: which notes the model saw.
     # Default keeps old clients/tests working; the UI grows sources in beat 3.
     memory_note_ids: list[str] = Field(default_factory=list)
+    # v0.4 beat 3 — what the model proposed and what the gates decided.
+    action: dict | None = None
 
 
 class MessageOut(BaseModel):
