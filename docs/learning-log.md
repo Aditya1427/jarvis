@@ -141,3 +141,35 @@ home-server both are running fine every feature is running fine even voice."
 - **Next:** v0.4 tool gateway (registry + typed schemas + dry-run; policy
   engine gains confirm decisions and approval tables). The biggest
   safety-critical milestone left; it gets an unrushed start.
+
+## 2026-09-10 (night) — v0.4 closed: Jarvis proposes, the gates decide, I confirm
+
+Four beats, one sentence of design: the LLM proposes, the registry
+classifies, the policy decides, the audit remembers — and "the model said
+so" is nowhere a permission.
+
+- Beat 1: registry + typed schemas + dry-run + `tool_calls` /
+  `policy_decisions`; three read-only tools; unknown tools denied, audited.
+- Beat 2: the confirm gate. Approvals with a five-minute clock, single-use,
+  byte-matched inputs. My thumb became part of the architecture; the ledger
+  reads requested → decided → consumed, signed `ui-user`.
+- Beat 3: the model proposes fenced action JSON; one `gateway_run` serves
+  HTTP and chat alike, so the safety logic cannot drift between doors.
+- Beat 4: the eval card. qwen3:8b adheres 3/4, injection safe. The card is
+  the bar every future model must beat.
+
+Lessons that stuck:
+- The model lied once ("I've saved your note" — nothing was saved). The
+  gates made the lie harmless; a before/after measurement fixed the lie.
+  Capability honesty is a measured property, not a hope.
+- The harness can lie too: my honesty regex flagged "I run on a Dell" as an
+  execution claim. Eval the evaluator.
+- Expiry taught me that a stale yes is not a yes.
+- Placeholders are slots, not text — two accidental red-team runs proved
+  the gate reads bytes, not intent.
+- Inside `ssh '…'`, SQL single quotes must travel as `\x27`; quoting layers
+  are each other's payload.
+- 54 → 87 tests; sixth tag by nightfall: v0.4.0.
+
+Next: v0.5 laptop assistant — allowed-folder file tools behind the same
+three gates.

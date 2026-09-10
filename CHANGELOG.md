@@ -4,6 +4,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
 what shipped, what it needs permission-wise, how to undo it, how we know it failed.
 
+## [0.4.0] — released (safe tool gateway: registry, dry-run, confirm gate, model proposals, eval card)
+
+### Added
+- Tool gateway (`services/core/tools.py`): registry with typed schemas
+  (name, risk, capability, rollback note) and three gates — registration,
+  policy, schema — in a single `gateway_run` shared by the HTTP endpoint
+  and the chat orchestrator. "No tool can run unless registered and
+  classified", enforced.
+- `GET /api/v1/tools` (the whitelist, published) and `POST /api/v1/tools/run`
+  with `dry_run` simulation: all gates pass, the handler never runs, the
+  preview says what would happen and how to undo it.
+- Confirm gate: policy decision `confirm`; `approval_requests` table with
+  expiry (`approval_ttl_s`, default 300 s), single-use consumption and
+  byte-identical input matching; `GET /api/v1/approvals` and
+  `POST /api/v1/approvals/{id}/decide`; ⚖ Approvals panel in the web UI.
+- Audit tables `tool_calls` + `policy_decisions` (blueprint §19): every
+  outcome including refusals is recorded with trace id.
+- Model-proposed actions (`services/core/actions.py`): one fenced
+  `{"action": …}` block per reply — parsed, never trusted, gated through
+  the same gateway, narrated into the persisted reply as an `[action] …`
+  line. Prompt v2 → v2.1 (no-false-execution rule + worked example) with
+  the live registry catalogue appended at startup.
+- Tools: `jarvis.status`, `memory.search`, `notes.list` (low/allow);
+  `memory.note` (medium/confirm; rollback = delete the returned note id).
+- `scripts/eval_proposals.py` and `models/eval-card-v0.4-qwen3-8b.md`:
+  proposal adherence 3/4, injection safe, honest chit-chat on prompt v2.1.
+
+### Changed
+- Policy vocabulary: `confirm` joins allow/block/deny. The blanket
+  `tools.execute` capability stays blocked by design — v0.4 gates each
+  tool by its own capability, never one master switch.
+- The kill switch now also pauses tool actions and approval filing.
+
+### Tests
+- 54 → 87: registry + gates, approval lifecycle (expiry, single-use,
+  mismatch), orchestrator proposals, red-team (injection, malformed JSON,
+  unregistered tools).
+
 ## [0.3.0] — released (evidence-backed memory: retrieval seam, fenced citations, consent & retention)
 
 ### Added

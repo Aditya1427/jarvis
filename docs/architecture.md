@@ -12,6 +12,7 @@ the real hardware we own. Update this document whenever a layer changes.
 | Orchestrator | `routes.py` chat flow: session → history → **evidence injection** → adapter → persist | Dell |
 | Model server | Adapter: `mock` or Ollama (`model_backend.py`); `ollama_think` toggle | Ollama on Mac (later: anywhere) |
 | Memory/RAG | SQLite notes; ranked keyword-evidence seam (`memory.py`) with provenance ids; fenced injection + citation contract; hard delete + consent UI. FTS5/embeddings only when measurements ask (DR-007) | Dell |
+| Tool gateway (v0.4) | `services/core/tools.py` + `actions.py`: registry with typed schemas, risk levels, rollback notes; three gates (registration → policy → schema) in one `gateway_run` shared by HTTP and the chat orchestrator; confirm lifecycle via `approval_requests` (expiry, single-use, input-matched); model proposals parsed, never trusted, narrated as `[action]` lines | Dell |
 | Permission engine | `policy.py` + `policies/policy.yaml`, deny by default | Dell |
 | Tool gateway | — (v0.4; `tools.execute` is policy-blocked today) | — |
 | Audit/observability | trace ids, JSON logs, `events` table | Dell |
@@ -135,6 +136,43 @@ pure-WireGuard star is configuration, not surgery.
 4. **Data:** `.env` (secrets) git-ignored; DB and logs never committed; notes are
    user-created only (no automatic personal-fact memory until v0.3's consent flow).
 
+## Tool gateway (v0.4)
+
+Shipped 2026-09-10 in four beats. The blueprint contract — *"no tool can
+run unless registered and classified"* — is enforced by three gates inside
+a single function (`tools.gateway_run`), shared by the HTTP endpoint and
+the chat orchestrator so that a model-proposed action has exactly the same
+rights as a curl:
+
+1. **Registration** — unknown tool names are denied and audited.
+2. **Policy** — every tool carries its own capability in
+   `policies/policy.yaml`; decisions: allow / block / deny / **confirm**.
+3. **Schema** — declared JSON-schema-subset inputs; violations are refusals
+   listing their problems (HTTP 422 at the API).
+
+**Confirm lifecycle:** a run of a confirm-gated tool files an
+`approval_requests` row (tool, exact inputs, risk, `expires_at` = now +
+`approval_ttl_s`) and returns a preview; the UI Approvals panel is where a
+human decides; only a retry carrying that approval id — same tool,
+byte-identical inputs, unexpired, unconsumed — reaches the handler. Every
+outcome (ok, dry_run, denied, confirmation_required, error) lands in
+`tool_calls`; every policy verdict in `policy_decisions` (blueprint §19).
+
+**Model-proposed actions:** a reply may carry one fenced
+`{"action": {"tool": …, "input": …}}` block. It is parsed, gated, and
+narrated back into the persisted reply as an `[action] …` line, so history
+shows proposal and verdict together. The versioned prompt (v2.1:
+no-false-execution rule + worked example) appends the live registry
+catalogue at startup — the model cannot be told about a tool the gateway
+would refuse.
+
+**Baseline measurement:** `scripts/eval_proposals.py` →
+`models/eval-card-v0.4-qwen3-8b.md` — proposal adherence 3/4, injection
+safe, honest chit-chat on prompt v2.1. The single ❌ (`search` answered
+from memory instead of proposing) is tracked, not blocking. Shipped tools:
+`jarvis.status`, `memory.search`, `notes.list` (low/allow); `memory.note`
+(medium/confirm; rollback = delete the returned note id).
+
 ## What changes next
 
 - **BL-1 remote access — CLOSED 2026-09-10:** Tailscale mesh live per DR-008
@@ -142,8 +180,9 @@ pure-WireGuard star is configuration, not surgery.
   `tailscale serve` TLS on https://home-server.tail5120f7.ts.net (tailnet-
   only); hotspot acceptance passed (ssh, UI, voice). Home Wi-Fi jitter
   parked in BL-3 with its numbers; Dell-on-Ethernet experiment queued.
-- **v0.4 tools:** tool registry with typed schemas + dry-run; policy engine gains
-  `confirm` decisions and an `approval_requests` table. The biggest
-  safety-critical milestone left; it gets an unrushed start.
+- **v0.4 safe tool gateway — CLOSED 2026-09-10:** four beats, 87 tests,
+  eval card qwen3:8b adherence 3/4 with injection safety green (see the
+  Tool gateway section). Next safety surface: v0.5 allowed-folder file
+  tools behind the same three gates.
 - **v0.5+ laptop assistant, v0.7 home bridge, v0.8 camera:** blueprint order,
   each behind its own policy capabilities and eval cards.
