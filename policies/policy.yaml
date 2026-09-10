@@ -63,7 +63,27 @@ capabilities:
   tools.execute:
     risk: high
     decision: block
-    note: "Blocked until v0.4: tool gateway + dry-run + confirmation dialog + audit."
+    note: "Blanket capability stays blocked forever: v0.4 gates each tool by its own capability (tool.*), never one master switch."
+
+  tools.list:
+    risk: low
+    decision: allow
+    note: "v0.4 beat 1: read the registered tool catalogue (schemas, risk levels, rollback notes)."
+
+  tool.jarvis.status:
+    risk: low
+    decision: allow
+    note: "v0.4 beat 1: read-only service status via the tool gateway."
+
+  tool.memory.search:
+    risk: low
+    decision: allow
+    note: "v0.4 beat 1: read-only keyword search over approved notes via the tool gateway."
+
+  tool.notes.list:
+    risk: low
+    decision: allow
+    note: "v0.4 beat 1: read-only note listing via the tool gateway."
 
   files.write:
     risk: high

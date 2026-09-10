@@ -9,6 +9,8 @@ POST /api/v1/notes                       save a project note
 GET  /api/v1/notes?q=...                 keyword search over notes
 DELETE /api/v1/notes/{id}                revoke a memory permanently (v0.3 beat 3)
 GET  /api/v1/memory/evidence?q=...       ranked notes + source ids (v0.3 memory)
+GET  /api/v1/tools                       registered tool catalogue (v0.4 gateway)
+POST /api/v1/tools/run                   run or dry-run a tool through all gates
 GET  /api/v1/policy                      transparency: what is allowed/blocked
 POST /api/v1/admin/kill-switch           token-protected halt/resume
 
@@ -23,6 +25,7 @@ Teaching notes
 """
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import time
@@ -46,8 +49,12 @@ from .models import (
     NoteDeleteResponse,
     NoteOut,
     NoteSearchResponse,
+    ToolRunRequest,
+    ToolRunResponse,
+    ToolSpecOut,
     VoiceSpeakRequest,
 )
+from .tools import ToolError
 from .voice_client import VoiceBackendError, speak_text, transcribe_audio
 
 log = logging.getLogger("jarvis.routes")
@@ -361,6 +368,97 @@ def build_router() -> APIRouter:
         return Response(content=audio, media_type="audio/wav")
 
     # -- policy transparency ---------------------------------------------------------
+    # -- v0.4 tool gateway -----------------------------------------------------
+    @router.get("/api/v1/tools", response_model=list[ToolSpecOut], tags=["tools"])
+    async def list_tools(request: Request) -> list[ToolSpecOut]:
+        """The registered whitelist, published: safety must be visible."""
+        _require_policy(request, "tools.list")
+        return [
+            ToolSpecOut(
+                name=s.name,
+                description=s.description,
+                capability=s.capability,
+                risk=s.risk,
+                input_schema=s.input_schema,
+                rollback=s.rollback,
+            )
+            for s in request.app.state.tools.list()
+        ]
+
+    @router.post("/api/v1/tools/run", response_model=ToolRunResponse, tags=["tools"])
+    async def run_tool(body: ToolRunRequest, request: Request) -> ToolRunResponse:
+        """Gate 1 registration → gate 2 policy → gate 3 schema → handler.
+        Every branch (including refusals) lands in the audit tables."""
+        st = request.app.state
+        trace = trace_id_ctx.get()
+        spec = st.tools.get(body.tool)
+
+        # Gate 1: registration. Unknown names are denied, not errored: an
+        # attacker probing for tools learns nothing but "no".
+        if spec is None:
+            try:
+                st.tools.run(st, trace, body.tool, body.input, body.dry_run)
+            except ToolError:
+                pass
+            return ToolRunResponse(
+                tool=body.tool, status="denied", dry_run=body.dry_run,
+                risk="unknown", capability="", summary="tool_not_registered",
+                reason="tool is not in the registry; deny by default",
+                trace_id=trace,
+            )
+
+        # Gate 2: policy, decided in data (policy.yaml), recorded verbatim.
+        decision = st.policy.check(spec.capability)
+        st.db.record_policy_decision(
+            trace, spec.capability, decision.decision,
+            decision.note or "tool gateway policy gate", st.policy.version,
+        )
+        st.db.record_event(trace, "policy_decision", {
+            "capability": spec.capability, "decision": decision.decision,
+            "risk": decision.risk, "via": "tool_gateway",
+        })
+        if decision.decision != "allow":
+            st.db.record_tool_call(
+                trace, spec.name, json.dumps(body.input, default=str),
+                int(body.dry_run), "denied", f"policy:{decision.decision}",
+            )
+            return ToolRunResponse(
+                tool=spec.name, status="denied", dry_run=body.dry_run,
+                risk=decision.risk, capability=spec.capability,
+                summary=f"policy:{decision.decision}", reason=decision.note,
+                trace_id=trace,
+            )
+
+        # The kill switch pauses tool actions with everything else.
+        if st.kill_switch:
+            st.db.record_tool_call(
+                trace, spec.name, json.dumps(body.input, default=str),
+                int(body.dry_run), "denied", "kill_switch",
+            )
+            return ToolRunResponse(
+                tool=spec.name, status="denied", dry_run=body.dry_run,
+                risk=spec.risk, capability=spec.capability,
+                summary="kill_switch",
+                reason="kill switch active: tool actions are paused",
+                trace_id=trace,
+            )
+
+        # Gates 3 + handler (schema errors surface as 422 with the problems).
+        try:
+            outcome = st.tools.run(st, trace, spec.name, body.input, body.dry_run)
+        except ToolError as exc:
+            if exc.kind == "schema_invalid":
+                raise HTTPException(
+                    status_code=422,
+                    detail={"error": "schema_invalid", "problems": exc.problems},
+                )
+            raise
+        return ToolRunResponse(
+            tool=spec.name, status=outcome.status, dry_run=body.dry_run,
+            risk=spec.risk, capability=spec.capability, summary=outcome.summary,
+            detail=outcome.detail, reason=outcome.reason, trace_id=trace,
+        )
+
     @router.get("/api/v1/policy", tags=["safety"])
     async def get_policy(request: Request) -> dict:
         """Show the live policy. Safety must be visible, not hidden."""

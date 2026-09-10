@@ -120,3 +120,33 @@ class KillSwitchRequest(BaseModel):
 
 class VoiceSpeakRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+
+
+# --- v0.4 tool gateway ---------------------------------------------------------
+class ToolSpecOut(BaseModel):
+    """The public face of a registered tool: contract, risk, undo."""
+
+    name: str
+    description: str
+    capability: str
+    risk: str
+    input_schema: dict
+    rollback: str
+
+
+class ToolRunRequest(BaseModel):
+    tool: str = Field(min_length=1, max_length=64)
+    input: dict = Field(default_factory=dict)
+    dry_run: bool = False
+
+
+class ToolRunResponse(BaseModel):
+    tool: str
+    status: str  # ok | dry_run | denied | error
+    dry_run: bool
+    risk: str
+    capability: str
+    summary: str
+    detail: dict | None = None
+    reason: str | None = None
+    trace_id: str

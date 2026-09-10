@@ -1,0 +1,247 @@
+"""Jarvis Tool Gateway — registry, typed schemas, dry-run (blueprint v0.4).
+
+The blueprint's acceptance line for this module is our constitution:
+    "No tool can run unless registered and classified."
+
+Design notes (teaching)
+-----------------------
+* A tool is *data first, code second*: a ``ToolSpec`` carries the name,
+  risk level, policy capability, a JSON-schema-subset input contract and
+  a rollback note. The handler is just a callable plugged into that
+  contract — swapping a tool's implementation never touches the gateway.
+* Three gates stand between a request and a handler, in this order:
+  1. **registration** — an unknown tool name is denied and audited
+     (deny by default, blueprint §4);
+  2. **policy** — the tool's capability must be ``allow`` in
+     policies/policy.yaml; the decision is written to
+     ``policy_decisions`` (route layer, blueprint §19);
+  3. **schema** — inputs are validated against the declared contract;
+     malformed input is a 422, never a surprise inside a handler.
+* ``dry_run`` passes every gate but stops *before* the handler and
+  returns exactly what would have happened, including the rollback
+  note (blueprint §12: "simulation mode for every tool before real
+  execution").
+* Beat 1 ships read-only tools only. Consequential tools arrive with
+  the confirmation flow (beat 2) — the risk level is what will route
+  them into "ask every time".
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+log = logging.getLogger("jarvis.tools")
+
+# JSON-schema-subset types we enforce. Deliberately tiny: a schema you
+# can audit by eye beats a schema language nobody reads.
+_SCHEMA_TYPES: dict[str, type | tuple[type, ...]] = {
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+}
+
+
+class ToolError(Exception):
+    """The gateway refusing a call: unknown tool, bad input, duplicate spec."""
+
+    def __init__(self, kind: str, problems: list[str] | None = None):
+        super().__init__(kind)
+        self.kind = kind
+        self.problems = problems or []
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """One registered tool: contract + capability + rollback + handler."""
+
+    name: str
+    description: str
+    capability: str  # policy capability id that governs this tool
+    risk: str  # low | medium | high | critical (mirrors policy.yaml)
+    input_schema: dict  # {"properties": {...}, "required": [...]}
+    rollback: str  # the blueprint question: "how do I undo it?"
+    handler: Callable[[Any, dict], dict]  # handler(state, validated_input)
+
+    def preview(self, params: dict) -> dict:
+        """The dry-run contract: what would run, with what, undo-how."""
+        return {
+            "tool": self.name,
+            "would_run_with": params,
+            "rollback": self.rollback,
+        }
+
+
+@dataclass
+class ToolOutcome:
+    """Result of a gateway run that reached (or deliberately stopped
+    before) the handler. Policy/registration denials are handled by the
+    route layer so they can carry the policy decision verbatim."""
+
+    status: str  # ok | dry_run | error
+    summary: str
+    detail: dict | None = None
+    reason: str | None = None
+
+
+def validate_input(spec: ToolSpec, params: dict) -> dict:
+    """Enforce the declared contract: required keys present, declared
+    types honoured, unknown keys refused (typos must not slip through
+    into a handler)."""
+    schema = spec.input_schema or {}
+    props = schema.get("properties", {})
+    required = schema.get("required", [])
+    problems = [f"missing required input '{k}'" for k in required if k not in params]
+    for key, value in params.items():
+        decl = props.get(key)
+        if decl is None:
+            problems.append(f"unknown input '{key}'")
+            continue
+        expected = _SCHEMA_TYPES.get(str(decl.get("type", "string")))
+        if expected is not None and not isinstance(value, expected):
+            problems.append(f"input '{key}' must be of type {decl.get('type')}")
+        elif str(decl.get("type")) in ("integer", "number") and isinstance(value, bool):
+            # Python quirk: isinstance(True, int) is True. JSON true is
+            # not a number; refuse it explicitly.
+            problems.append(f"input '{key}' must be of type {decl.get('type')}")
+    if problems:
+        raise ToolError("schema_invalid", problems)
+    return params
+
+
+@dataclass
+class ToolRegistry:
+    """The whitelist. Everything not in here does not exist."""
+
+    specs: dict[str, ToolSpec] = field(default_factory=dict)
+
+    def register(self, spec: ToolSpec) -> None:
+        if spec.name in self.specs:
+            raise ToolError("duplicate_tool", [spec.name])
+        self.specs[spec.name] = spec
+
+    def get(self, name: str) -> ToolSpec | None:
+        return self.specs.get(name)
+
+    def list(self) -> list[ToolSpec]:
+        return [self.specs[name] for name in sorted(self.specs)]
+
+    def run(
+        self,
+        state: Any,
+        trace_id: str | None,
+        name: str,
+        params: dict,
+        dry_run: bool,
+    ) -> ToolOutcome:
+        """Gates 1 + 3 and the handler call; gate 2 (policy) lives in the
+        route so the HTTP layer can return the decision verbatim. Every
+        terminal outcome is written to ``tool_calls`` (blueprint §19)."""
+        spec = self.get(name)
+        if spec is None:
+            self._record(state, trace_id, name, params, dry_run, "denied", "tool_not_registered")
+            raise ToolError("tool_not_registered", [name])
+        try:
+            validate_input(spec, params)
+        except ToolError as exc:
+            self._record(state, trace_id, name, params, dry_run, "error",
+                         "schema_invalid: " + "; ".join(exc.problems))
+            raise
+        if dry_run:
+            self._record(state, trace_id, name, params, True, "dry_run", "preview only; handler not called")
+            return ToolOutcome("dry_run", "preview only; handler not called",
+                               detail=spec.preview(params))
+        try:
+            result = spec.handler(state, params)
+        except Exception as exc:  # a tool failing must never take the core down
+            log.exception("tool handler failed: %s", name)
+            self._record(state, trace_id, name, params, False, "error", str(exc))
+            return ToolOutcome("error", "handler failed", reason=str(exc))
+        summary = str(result.get("summary", f"{name} completed"))
+        self._record(state, trace_id, name, params, False, "ok", summary)
+        return ToolOutcome("ok", summary, detail=result)
+
+    @staticmethod
+    def _record(state: Any, trace_id: str | None, name: str, params: dict,
+                dry_run: bool, status: str, summary: str) -> None:
+        db = getattr(state, "db", None)
+        if db is None:  # unit tests may run the registry without a full app
+            return
+        import json
+
+        db.record_tool_call(trace_id, name, json.dumps(params, default=str),
+                            int(dry_run), status, summary)
+
+
+def build_registry(state: Any) -> ToolRegistry:
+    """Wire the beat-1 tool set: three read-only tools, each with its own
+    policy capability, schema and rollback note."""
+    import time as _time
+
+    registry = ToolRegistry()
+
+    def jarvis_status(st: Any, params: dict) -> dict:
+        return {
+            "summary": "service status",
+            "version": st.settings.version,
+            "backend": st.settings.model_backend,
+            "uptime_s": round(_time.time() - st.started_at, 1),
+            "kill_switch": bool(st.kill_switch),
+            "db_ok": st.db.health_check(),
+        }
+
+    def memory_search(st: Any, params: dict) -> dict:
+        notes = st.db.search_notes(params["query"], limit=int(params.get("limit", 5)))
+        return {
+            "summary": f"{len(notes)} note(s) matched",
+            "count": len(notes),
+            "notes": [{"note_id": n["note_id"], "text": n["text"], "tags": n["tags"]}
+                      for n in notes],
+        }
+
+    def notes_list(st: Any, params: dict) -> dict:
+        notes = st.db.list_notes(limit=int(params.get("limit", 20)))
+        return {
+            "summary": f"{len(notes)} note(s) listed",
+            "count": len(notes),
+            "notes": [{"note_id": n["note_id"], "text": n["text"], "tags": n["tags"]}
+                      for n in notes],
+        }
+
+    registry.register(ToolSpec(
+        name="jarvis.status",
+        description="Service health, model backend, uptime and kill-switch state.",
+        capability="tool.jarvis.status",
+        risk="low",
+        input_schema={"type": "object", "properties": {}, "required": []},
+        rollback="Read-only: nothing to undo.",
+        handler=jarvis_status,
+    ))
+    registry.register(ToolSpec(
+        name="memory.search",
+        description="Keyword search over approved memory notes (v0.3 store).",
+        capability="tool.memory.search",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+            "required": ["query"],
+        },
+        rollback="Read-only: nothing to undo.",
+        handler=memory_search,
+    ))
+    registry.register(ToolSpec(
+        name="notes.list",
+        description="List stored project notes, newest first.",
+        capability="tool.notes.list",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"limit": {"type": "integer"}},
+            "required": [],
+        },
+        rollback="Read-only: nothing to undo.",
+        handler=notes_list,
+    ))
+    return registry

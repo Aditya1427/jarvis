@@ -31,6 +31,7 @@ from .logging_setup import setup_logging, trace_id_ctx
 from .model_backend import ModelBackendError
 from .policy import PolicyEngine
 from .routes import build_router
+from .tools import build_registry
 
 log = logging.getLogger("jarvis.app")
 
@@ -76,6 +77,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.started_at = time.time()
     # Runtime-mutable copy of the kill switch (admin endpoint can flip it).
     app.state.kill_switch = bool(settings.kill_switch_enabled)
+    # v0.4 tool gateway: the whitelist of registered tools (deny by default).
+    app.state.tools = build_registry(app.state)
 
     # --- trace-id + request logging middleware --------------------------------
     @app.middleware("http")

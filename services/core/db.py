@@ -58,6 +58,30 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, id);
+
+-- v0.4 tool gateway (blueprint §19): what ran, and why it was allowed.
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id       TEXT,
+    tool_name      TEXT NOT NULL,
+    input_json     TEXT NOT NULL,
+    dry_run        INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL,  -- ok | dry_run | denied | error
+    result_summary TEXT,
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(tool_name, id);
+
+CREATE TABLE IF NOT EXISTS policy_decisions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id       TEXT,
+    capability_id  TEXT NOT NULL,
+    decision       TEXT NOT NULL,  -- allow | block | deny
+    reason         TEXT,
+    policy_version INTEGER,
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_cap ON policy_decisions(capability_id, id);
 """
 
 
@@ -206,6 +230,58 @@ class Database:
         with closing(self._connect()) as conn, conn:
             cur = conn.execute("DELETE FROM notes WHERE note_id = ?", (note_id,))
             return cur.rowcount > 0
+
+    # -- v0.4 tool gateway audit ---------------------------------------------
+    def record_tool_call(
+        self,
+        trace_id: str | None,
+        tool_name: str,
+        input_json: str,
+        dry_run: int,
+        status: str,
+        result_summary: str,
+    ) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO tool_calls"
+                " (trace_id, tool_name, input_json, dry_run, status, result_summary, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (trace_id, tool_name, input_json, int(dry_run), status, result_summary, now_utc()),
+            )
+
+    def recent_tool_calls(self, limit: int = 50) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, trace_id, tool_name, input_json, dry_run, status,"
+                " result_summary, created_at FROM tool_calls ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_policy_decision(
+        self,
+        trace_id: str | None,
+        capability_id: str,
+        decision: str,
+        reason: str | None,
+        policy_version: int | None,
+    ) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO policy_decisions"
+                " (trace_id, capability_id, decision, reason, policy_version, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (trace_id, capability_id, decision, reason, policy_version, now_utc()),
+            )
+
+    def recent_policy_decisions(self, limit: int = 50) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, trace_id, capability_id, decision, reason, policy_version,"
+                " created_at FROM policy_decisions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     # -- audit events ----------------------------------------------------------
     def record_event(self, trace_id: str | None, event_type: str, detail: dict | None = None) -> None:
