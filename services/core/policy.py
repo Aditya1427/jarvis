@@ -18,13 +18,13 @@ from pathlib import Path
 
 import yaml
 
-VALID_DECISIONS = {"allow", "block", "deny"}
+VALID_DECISIONS = {"allow", "block", "deny", "confirm"}
 
 
 @dataclass(frozen=True)
 class PolicyDecision:
     capability: str
-    decision: str  # allow | block | deny
+    decision: str  # allow | block | deny | confirm
     risk: str
     note: str
 

@@ -30,6 +30,7 @@ import logging
 import secrets
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Response, UploadFile
 
@@ -38,6 +39,8 @@ from .logging_setup import trace_id_ctx
 from .memory import format_evidence_block, retrieve_evidence
 from .model_backend import generate_reply
 from .models import (
+    ApprovalDecideRequest,
+    ApprovalOut,
     ChatRequest,
     ChatResponse,
     EvidenceItem,
@@ -417,7 +420,9 @@ def build_router() -> APIRouter:
             "capability": spec.capability, "decision": decision.decision,
             "risk": decision.risk, "via": "tool_gateway",
         })
-        if decision.decision != "allow":
+        if decision.decision in ("block", "deny"):
+            # 'confirm' is not a refusal — it is a detour through a human,
+            # handled below. Only block/deny end here.
             st.db.record_tool_call(
                 trace, spec.name, json.dumps(body.input, default=str),
                 int(body.dry_run), "denied", f"policy:{decision.decision}",
@@ -443,6 +448,78 @@ def build_router() -> APIRouter:
                 trace_id=trace,
             )
 
+        # Gate 2b: 'confirm' — the human gate. A confirmation-required tool
+        # never runs on first contact: we file an approval request with an
+        # expiry clock and return a preview. Only a retry carrying that
+        # exact approval id — same tool, same inputs, unexpired, unused —
+        # reaches the handler. (blueprint §4: no silent consequential
+        # actions; §19: approval_requests with expires_at.)
+        if decision.decision == "confirm":
+            input_json = json.dumps(body.input, default=str, sort_keys=True)
+            if body.dry_run:
+                # Simulation stays free: previewing a consequential tool is
+                # itself consequence-free.
+                st.db.record_tool_call(trace, spec.name, input_json, 1, "dry_run",
+                                       "preview only; handler not called")
+                return ToolRunResponse(
+                    tool=spec.name, status="dry_run", dry_run=True,
+                    risk=spec.risk, capability=spec.capability,
+                    summary="preview only; handler not called",
+                    detail=spec.preview(body.input), trace_id=trace,
+                )
+            if not body.approval_id:
+                approval_id = uuid.uuid4().hex
+                expires_at = (
+                    datetime.now(timezone.utc) + timedelta(seconds=st.settings.approval_ttl_s)
+                ).isoformat(timespec="seconds")
+                st.db.create_approval(approval_id, trace, spec.name, input_json,
+                                      spec.risk, expires_at)
+                st.db.record_tool_call(trace, spec.name, input_json, 0,
+                                       "confirmation_required",
+                                       f"approval {approval_id} filed")
+                st.db.record_event(trace, "approval_requested", {
+                    "approval_id": approval_id, "tool": spec.name,
+                    "risk": spec.risk, "expires_at": expires_at,
+                })
+                return ToolRunResponse(
+                    tool=spec.name, status="confirmation_required",
+                    dry_run=False, risk=spec.risk, capability=spec.capability,
+                    summary="human confirmation required",
+                    detail=spec.preview(body.input), reason=decision.note,
+                    approval_id=approval_id, expires_at=expires_at,
+                    trace_id=trace,
+                )
+            approval = st.db.get_approval(body.approval_id)
+            refusal = None
+            if approval is None:
+                refusal = "approval_not_found"
+            elif approval["tool_name"] != spec.name or approval["input_json"] != input_json:
+                refusal = "approval_mismatch"  # no bait-and-switch on approved inputs
+            elif approval["status"] in ("pending", "approved") and approval["expires_at"] <= now_utc():
+                # The clock bites undecided AND approved-but-unspent requests:
+                # a fresh approval means a recent one (blueprint §19 expires_at).
+                st.db.set_approval_status(approval["approval_id"], "expired")
+                refusal = "approval_expired"
+            elif approval["status"] == "pending":
+                refusal = "approval_pending"  # not decided yet: go ask the human
+            elif approval["status"] == "approved":
+                refusal = None  # fresh, matching, unexpired: proceed
+            else:
+                refusal = f"approval_{approval['status']}"  # denied | expired | consumed
+            if refusal:
+                st.db.record_tool_call(trace, spec.name, input_json, 0, "denied", refusal)
+                return ToolRunResponse(
+                    tool=spec.name, status="denied", dry_run=False,
+                    risk=spec.risk, capability=spec.capability,
+                    summary=refusal, reason=refusal.replace("_", " "),
+                    approval_id=body.approval_id, trace_id=trace,
+                )
+            # Single-use: consume before running so parallel retries cannot
+            # both spend the same approval.
+            st.db.set_approval_status(approval["approval_id"], "consumed")
+            st.db.record_event(trace, "approval_consumed",
+                               {"approval_id": approval["approval_id"], "tool": spec.name})
+
         # Gates 3 + handler (schema errors surface as 422 with the problems).
         try:
             outcome = st.tools.run(st, trace, spec.name, body.input, body.dry_run)
@@ -457,6 +534,49 @@ def build_router() -> APIRouter:
             tool=spec.name, status=outcome.status, dry_run=body.dry_run,
             risk=spec.risk, capability=spec.capability, summary=outcome.summary,
             detail=outcome.detail, reason=outcome.reason, trace_id=trace,
+        )
+
+    # -- v0.4 approvals: the human confirmation surface -------------------------
+    @router.get("/api/v1/approvals", response_model=list[ApprovalOut], tags=["safety"])
+    async def list_approvals(request: Request, status: str | None = Query(default=None)) -> list[ApprovalOut]:
+        """Pending confirmations, visible: the dashboard's to-sign queue."""
+        _require_policy(request, "approvals.manage")
+        rows = request.app.state.db.list_approvals(status=status)
+        return [
+            ApprovalOut(
+                approval_id=r["approval_id"], tool_name=r["tool_name"],
+                input=json.loads(r["input_json"] or "{}"), risk=r["risk"],
+                status=r["status"], requested_at=r["requested_at"],
+                expires_at=r["expires_at"], decided_by=r["decided_by"],
+            )
+            for r in rows
+        ]
+
+    @router.post("/api/v1/approvals/{approval_id}/decide", response_model=ApprovalOut, tags=["safety"])
+    async def decide_approval(
+        approval_id: str, body: ApprovalDecideRequest, request: Request,
+    ) -> ApprovalOut:
+        """The human answers. Only a *pending* request can be decided —
+        expired or already-spent approvals are immutable history."""
+        st = request.app.state
+        _require_policy(request, "approvals.manage")
+        approval = st.db.get_approval(approval_id)
+        if approval is None:
+            raise HTTPException(status_code=404, detail={"error": "approval_not_found"})
+        if approval["status"] != "pending":
+            raise HTTPException(status_code=409, detail={
+                "error": "approval_not_decidable", "status": approval["status"]})
+        new_status = "approved" if body.approve else "denied"
+        st.db.set_approval_status(approval_id, new_status, decided_by="ui-user")
+        st.db.record_event(trace_id_ctx.get(), "approval_decided", {
+            "approval_id": approval_id, "decision": new_status,
+        })
+        fresh = st.db.get_approval(approval_id) or {}
+        return ApprovalOut(
+            approval_id=approval_id, tool_name=fresh.get("tool_name", approval["tool_name"]),
+            input=json.loads(approval["input_json"] or "{}"), risk=approval["risk"],
+            status=new_status, requested_at=approval["requested_at"],
+            expires_at=approval["expires_at"], decided_by="ui-user",
         )
 
     @router.get("/api/v1/policy", tags=["safety"])

@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     # --- safety -----------------------------------------------------------
     admin_token: str = "change-me"  # protects admin endpoints; set a long random string in .env
     kill_switch_enabled: bool = False  # initial state; can be toggled at runtime
+    approval_ttl_s: int = 300  # v0.4: a confirmation expires if not used in time
 
 
 @lru_cache

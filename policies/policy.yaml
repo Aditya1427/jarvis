@@ -85,6 +85,16 @@ capabilities:
     decision: allow
     note: "v0.4 beat 1: read-only note listing via the tool gateway."
 
+  tool.memory.note:
+    risk: medium
+    decision: confirm
+    note: "v0.4 beat 2: first confirm-gated tool — writes a memory note. Every run needs a fresh, matching, unexpired human approval (approval_ttl_s); rollback = delete the returned note id."
+
+  approvals.manage:
+    risk: low
+    decision: allow
+    note: "v0.4 beat 2: list and decide pending approval requests — the human confirmation surface itself."
+
   files.write:
     risk: high
     decision: block

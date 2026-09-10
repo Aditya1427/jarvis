@@ -82,6 +82,22 @@ CREATE TABLE IF NOT EXISTS policy_decisions (
     created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_cap ON policy_decisions(capability_id, id);
+
+-- v0.4 beat 2: human confirmations, with an expiry clock (blueprint §19).
+CREATE TABLE IF NOT EXISTS approval_requests (
+    approval_id  TEXT PRIMARY KEY,
+    trace_id     TEXT,
+    tool_name    TEXT NOT NULL,
+    input_json   TEXT NOT NULL,
+    risk         TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    requested_at TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    decided_at   TEXT,
+    decided_by   TEXT,
+    consumed_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON approval_requests(status, requested_at);
 """
 
 
@@ -281,6 +297,70 @@ class Database:
                 " created_at FROM policy_decisions ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- v0.4 approval requests ------------------------------------------------
+    def create_approval(
+        self,
+        approval_id: str,
+        trace_id: str | None,
+        tool_name: str,
+        input_json: str,
+        risk: str,
+        expires_at: str,
+    ) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO approval_requests"
+                " (approval_id, trace_id, tool_name, input_json, risk, status,"
+                " requested_at, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+                (approval_id, trace_id, tool_name, input_json, risk, now_utc(), expires_at),
+            )
+
+    def get_approval(self, approval_id: str) -> dict | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT approval_id, trace_id, tool_name, input_json, risk, status,"
+                " requested_at, expires_at, decided_at, decided_by, consumed_at"
+                " FROM approval_requests WHERE approval_id = ?",
+                (approval_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_approval_status(
+        self,
+        approval_id: str,
+        status: str,
+        decided_by: str | None = None,
+    ) -> bool:
+        decided_at = now_utc() if status in ("approved", "denied") else None
+        consumed_at = now_utc() if status == "consumed" else None
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "UPDATE approval_requests SET status = ?, decided_at = COALESCE(?, decided_at),"
+                " decided_by = COALESCE(?, decided_by), consumed_at = COALESCE(?, consumed_at)"
+                " WHERE approval_id = ?",
+                (status, decided_at, decided_by, consumed_at, approval_id),
+            )
+            return cur.rowcount > 0
+
+    def list_approvals(self, status: str | None = None, limit: int = 50) -> list[dict]:
+        with closing(self._connect()) as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT approval_id, trace_id, tool_name, input_json, risk, status,"
+                    " requested_at, expires_at, decided_at, decided_by, consumed_at"
+                    " FROM approval_requests WHERE status = ? ORDER BY rowid DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT approval_id, trace_id, tool_name, input_json, risk, status,"
+                    " requested_at, expires_at, decided_at, decided_by, consumed_at"
+                    " FROM approval_requests ORDER BY rowid DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
         return [dict(r) for r in rows]
 
     # -- audit events ----------------------------------------------------------

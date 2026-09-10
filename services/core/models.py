@@ -138,15 +138,33 @@ class ToolRunRequest(BaseModel):
     tool: str = Field(min_length=1, max_length=64)
     input: dict = Field(default_factory=dict)
     dry_run: bool = False
+    approval_id: str | None = None  # beat 2: retry token for confirm-gated tools
 
 
 class ToolRunResponse(BaseModel):
     tool: str
-    status: str  # ok | dry_run | denied | error
+    status: str  # ok | dry_run | denied | error | confirmation_required
     dry_run: bool
     risk: str
     capability: str
     summary: str
     detail: dict | None = None
     reason: str | None = None
+    approval_id: str | None = None
+    expires_at: str | None = None
     trace_id: str
+
+
+class ApprovalDecideRequest(BaseModel):
+    approve: bool
+
+
+class ApprovalOut(BaseModel):
+    approval_id: str
+    tool_name: str
+    input: dict
+    risk: str
+    status: str  # pending | approved | denied | expired | consumed
+    requested_at: str
+    expires_at: str
+    decided_by: str | None = None

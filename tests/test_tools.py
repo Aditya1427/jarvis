@@ -17,7 +17,8 @@ def test_tools_list_publishes_catalogue(client):
     r = client.get("/api/v1/tools")
     assert r.status_code == 200
     specs = r.json()
-    assert {s["name"] for s in specs} == {"jarvis.status", "memory.search", "notes.list"}
+    assert {s["name"] for s in specs} == {
+        "jarvis.status", "memory.search", "notes.list", "memory.note"}
     search = next(s for s in specs if s["name"] == "memory.search")
     assert search["risk"] == "low"
     assert search["capability"] == "tool.memory.search"

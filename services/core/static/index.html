@@ -55,7 +55,7 @@
   <span class="badge" id="version">v?</span>
   <span class="badge" id="backend">backend: ?</span>
   <span class="badge" id="status">connecting&hellip;</span>
-  <span class="badge">tools: disabled until v0.4</span>
+  <span class="badge">tools: gateway v0.4 &bull; confirm-gated</span>
 </header>
 
 <div id="chat">
@@ -67,6 +67,11 @@ policy check &rarr; SQLite session &rarr; model adapter &rarr; audit event.
 <details id="memPanel">
   <summary>&#128451; Memory &mdash; review &amp; revoke (<span id="memCount">?</span>)</summary>
   <div id="memList" class="memlist"></div>
+</details>
+
+<details id="apprPanel" open>
+  <summary>&#9878; Approvals &mdash; confirm-gated actions waiting for you (<span id="apprCount">0</span>)</summary>
+  <div id="apprList" class="memlist"></div>
 </details>
 
 <form id="form">
@@ -282,6 +287,59 @@ async function loadMemory() {
     list.textContent = 'Memory unavailable: ' + e;
   }
 }
+
+// --- v0.4 approvals: the human confirmation dialog (blueprint §4) ---------
+// A confirm-gated tool run files an approval request instead of acting.
+// This panel is where the human sees exactly what would happen and answers.
+async function decideApproval(id, approve, btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/v1/approvals/' + id + '/decide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approve: approve }),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    loadApprovals();
+  } catch (err) {
+    alert('Decide failed: ' + err);
+    btn.disabled = false;
+  }
+}
+
+async function loadApprovals() {
+  const list = document.getElementById('apprList');
+  try {
+    const r = await fetch('/api/v1/approvals?status=pending');
+    const rows = await r.json();
+    document.getElementById('apprCount').textContent = rows.length;
+    list.textContent = '';
+    if (!rows.length) {
+      list.textContent = 'No pending confirmations. Confirm-gated tools park here instead of acting.';
+      return;
+    }
+    rows.forEach((a) => {
+      const row = document.createElement('div'); row.className = 'memrow';
+      const info = document.createElement('span'); info.className = 'meminfo';
+      info.textContent = a.tool_name + ' [' + a.risk + '] ' +
+        JSON.stringify(a.input).slice(0, 110) + ' · expires ' + a.expires_at;
+      const yes = document.createElement('button');
+      yes.type = 'button'; yes.className = 'memdel'; yes.textContent = '✓ approve';
+      yes.title = 'Approve this exact action once';
+      yes.addEventListener('click', () => decideApproval(a.approval_id, true, yes));
+      const no = document.createElement('button');
+      no.type = 'button'; no.className = 'memdel'; no.textContent = '✖ deny';
+      no.title = 'Deny this action';
+      no.addEventListener('click', () => decideApproval(a.approval_id, false, no));
+      row.appendChild(info); row.appendChild(yes); row.appendChild(no);
+      list.appendChild(row);
+    });
+  } catch (e) {
+    list.textContent = 'Approvals unavailable: ' + e;
+  }
+}
+loadApprovals();
+setInterval(loadApprovals, 5000);   // the queue refreshes itself
 </script>
 </body>
 </html>

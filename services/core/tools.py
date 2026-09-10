@@ -209,6 +209,16 @@ def build_registry(state: Any) -> ToolRegistry:
                       for n in notes],
         }
 
+    def memory_note(st: Any, params: dict) -> dict:
+        import uuid as _uuid
+
+        note_id = _uuid.uuid4().hex
+        st.db.create_note(note_id, params["text"], str(params.get("tags", "")), source="tool")
+        return {
+            "summary": f"note {note_id[:8]} saved",
+            "note_id": note_id,
+        }
+
     registry.register(ToolSpec(
         name="jarvis.status",
         description="Service health, model backend, uptime and kill-switch state.",
@@ -243,5 +253,18 @@ def build_registry(state: Any) -> ToolRegistry:
         },
         rollback="Read-only: nothing to undo.",
         handler=notes_list,
+    ))
+    registry.register(ToolSpec(
+        name="memory.note",
+        description="Save a new memory note (write action: policy gates it at 'confirm').",
+        capability="tool.memory.note",
+        risk="medium",
+        input_schema={
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "tags": {"type": "string"}},
+            "required": ["text"],
+        },
+        rollback="Delete the returned note_id via DELETE /api/v1/notes/{id}.",
+        handler=memory_note,
     ))
     return registry
