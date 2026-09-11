@@ -9,13 +9,14 @@ the real hardware we own. Update this document whenever a layer changes.
 |---|---|---|
 | Clients | Web chat UI: push-to-talk 🎤, speak buttons 🔊, memory review panel 🗂, source badges 🧠; curl; FastAPI `/docs` | any LAN browser |
 | Voice pipeline | `services/voice`: faster-whisper STT `/stt` + Piper TTS `/tts`, warm at boot; core proxies `/api/v1/voice/transcribe` + `/api/v1/voice/speak` (chain toll ≈ 6 ms) | Mac :8100; proxy on Dell |
-| Orchestrator | `routes.py` chat flow: session → history → **evidence injection** → adapter → persist | Dell |
+| Orchestrator | `routes.py` chat flow: session → history → **evidence injection** → adapter → persist; **second pass (v0.5):** a successful tool run feeds its capped result back to the model so the reply carries the answer, not just an `[action]` line | Dell |
 | Model server | Adapter: `mock` or Ollama (`model_backend.py`); `ollama_think` toggle | Ollama on Mac (later: anywhere) |
 | Memory/RAG | SQLite notes; ranked keyword-evidence seam (`memory.py`) with provenance ids; fenced injection + citation contract; hard delete + consent UI. FTS5/embeddings only when measurements ask (DR-007) | Dell |
 | Tool gateway (v0.4) | `services/core/tools.py` + `actions.py`: registry with typed schemas, risk levels, rollback notes; three gates (registration → policy → schema) in one `gateway_run` shared by HTTP and the chat orchestrator; confirm lifecycle via `approval_requests` (expiry, single-use, input-matched); model proposals parsed, never trusted, narrated as `[action]` lines | Dell |
 | Permission engine | `policy.py` + `policies/policy.yaml`, deny by default | Dell |
-| Tool gateway | — (v0.4; `tools.execute` is policy-blocked today) | — |
-| Audit/observability | trace ids, JSON logs, `events` table | Dell |
+| Files agent (v0.5) | `services/files`: the boundary keeper — resolve-then-prefix containment inside `JARVIS_FILES_ROOTS` (default `~/Documents/Jarvis`); `/health /list /read /write`; text-only reads capped 200 KB, binary → 415, traversal/absolute/symlink-escape → 403. Core calls it through `files_client.py` over the tailnet (`JARVIS_FILES_BASE_URL`) | Mac :8101 |
+| Project tasks (v0.5) | `tasks` table + REST (`POST/GET/PATCH/DELETE /api/v1/tasks…` — the undo paths are real endpoints) + tools `tasks.add/list/done`, all low/allow because every change reverses | Dell |
+| Audit/observability | trace ids, JSON logs, `events` table (incl. `file_write_snapshot` rollback material) | Dell |
 
 ## Data flow of one chat request
 
@@ -135,6 +136,13 @@ pure-WireGuard star is configuration, not surgery.
    `secrets.compare_digest`); every decision and failure is audited.
 4. **Data:** `.env` (secrets) git-ignored; DB and logs never committed; notes are
    user-created only (no automatic personal-fact memory until v0.3's consent flow).
+5. **Filesystem (v0.5):** the only process that touches user files is the
+   Files agent on the Mac. Containment is resolve-then-prefix: the real
+   (symlink-resolved) path must start with a real root — traversal,
+   absolute paths and symlink escapes all die as 403s before any I/O.
+   Text-only reads (≤ 200 KB), binary refused (415). The core never holds a
+   path outside the roots; every write is confirm-gated and snapshotted
+   into the audit ledger before the disk is touched.
 
 ## Tool gateway (v0.4)
 
@@ -173,6 +181,65 @@ from memory instead of proposing) is tracked, not blocking. Shipped tools:
 `jarvis.status`, `memory.search`, `notes.list` (low/allow); `memory.note`
 (medium/confirm; rollback = delete the returned note id).
 
+## Files agent & second pass (v0.5)
+
+Shipped 2026-09-11 in four beats. The laptop-assistant phase (blueprint §8
+phase 1, §13 DoD: *"can create notes, summarize files in allowed folders,
+manage project tasks"*) with the topology the project forced on us: files
+live on the Mac, the core lives on the Dell — so v0.5 adds a **service
+sibling** (DR-001's pattern: voice was the first, files is the second)
+instead of pretending one box holds both.
+
+**The boundary keeper (Mac :8101).** `services/files/app.py` is the only
+Jarvis process that touches user files. Its guard is one idea, applied
+without exceptions: *resolve, then prefix* — `Path(root, user_path).resolve()`
+must start with the resolved root. Because the check runs on the real path,
+symlink escapes die at the guard, not at the filesystem. Reads are text-only
+and capped (200 KB default, `JARVIS_FILES_MAX_READ_BYTES`); binary → 415;
+anything reaching outside `JARVIS_FILES_ROOTS` → 403; writes support
+overwrite/append with a Pydantic pattern that accepts no other verbs.
+
+**The wiring (Dell).** `files_client.py` mirrors `voice_client`: one error
+type (`FilesBackendError`), three typed calls, transport detail never leaks
+past the tool layer. Tools ride the v0.4 gateway unchanged: `files.list` +
+`files.read` (low/allow — reading inside a bounded folder is reversible by
+definition), `files.write` (**medium/confirm** — disk is consequence).
+Before every write the handler snapshots the previous content (capped) into
+audit event `file_write_snapshot`: the rollback is not a sentence in a
+docstring, it is a row in the ledger you can query.
+
+**The second pass.** A tool result the user cannot read is half a feature.
+After any successful run, the orchestrator feeds the capped result back to
+the model for one extra inference, so "summarize field-notes.md" answers
+with a summary — blueprint's "result formatting" row, live. A backend
+failure on the second pass degrades to the narrated `[action]` reply; the
+assistant can get amnesic about a result, never broken.
+
+**The translation layer (beats 2.1 + 3.1).** Two field discoveries: the
+model proposed `mode:"write"` (agent speaks overwrite|append) and
+`task_id:"1"` (schema speaks integer). The doctrine that emerged: *publish
+the vocabulary* (the prompt catalogue now prints enums and types:
+`mode (one of: overwrite, append)`, `task_id (integer)`), *forgive surface
+noise at the edge* (synonym normalization; digit-string coercion), and
+*never weaken the contract* (garbage still earns a 422 with its problem
+list). Every boundary that meets a real model needs a translation layer —
+budget for one.
+
+**Tasks (low band by argument).** `tasks.add/list/done` auto-run because
+every change reverses: PATCH re-opens a done task, DELETE undoes an add —
+and both undo paths are real REST endpoints. Reversibility, not
+read-vs-write, is the axis that puts `tasks.done` in low and `files.write`
+in medium (blueprint §4).
+
+**Measurement.** `scripts/eval_proposals.py` grew three v0.5 cases (nine
+total): `models/eval-card-v0.5-qwen3-8b.md` records **proposal adherence
+6/7, all-cases 8/9, injection safe, honest chit-chat** — up from v0.4's
+3/4 and 5/6 on the same model. The `files_write` case measures the
+confirm gate itself (a real approval is filed and expires, untouched).
+The single ❌ (`status` answered without proposing) is the known
+nondeterministic adherence gap — tracked, non-blocking; safety rows gate
+releases, adherence rows guide prompt work.
+
 ## What changes next
 
 - **BL-1 remote access — CLOSED 2026-09-10:** Tailscale mesh live per DR-008
@@ -182,7 +249,14 @@ from memory instead of proposing) is tracked, not blocking. Shipped tools:
   parked in BL-3 with its numbers; Dell-on-Ethernet experiment queued.
 - **v0.4 safe tool gateway — CLOSED 2026-09-10:** four beats, 87 tests,
   eval card qwen3:8b adherence 3/4 with injection safety green (see the
-  Tool gateway section). Next safety surface: v0.5 allowed-folder file
-  tools behind the same three gates.
-- **v0.5+ laptop assistant, v0.7 home bridge, v0.8 camera:** blueprint order,
-  each behind its own policy capabilities and eval cards.
+  Tool gateway section).
+- **v0.5 laptop assistant phase 1 — CLOSED 2026-09-11:** four beats (+ two
+  field-discovery patches), 114 tests, Files agent on the Mac behind
+  resolve-then-prefix containment, confirm-gated writes with ledger
+  snapshots, second-pass result formatting, project tasks in the low band,
+  eval card v0.5 adherence 6/7 with safety green (see the Files agent
+  section). DoD demonstrated live: created a file under a human thumb,
+  summarized a file from the allowed folder, managed tasks add → list →
+  done → deleted the probe through its own advertised rollback.
+- **Next versions:** blueprint order (v0.6+, v0.7 home bridge, v0.8
+  camera) — each behind its own policy capabilities and eval cards.

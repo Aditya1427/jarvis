@@ -4,6 +4,74 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 master blueprint's deployment path (v0.1 → v1.0). Every entry answers:
 what shipped, what it needs permission-wise, how to undo it, how we know it failed.
 
+## [0.5.0] — released (laptop assistant phase 1: Files agent, file & task tools, second pass, eval card v0.5)
+
+### Added
+- **Files agent** (`services/files/`, Mac :8101, `scripts/run_files.sh`):
+  the only Jarvis process that touches user files. Containment is
+  resolve-then-prefix inside `JARVIS_FILES_ROOTS` (default
+  `~/Documents/Jarvis`): traversal, absolute paths and symlink escapes are
+  403s before any I/O; text-only reads capped (`JARVIS_FILES_MAX_READ_BYTES`,
+  default 200 KB); binary → 415. Endpoints `/health /list /read /write`
+  (overwrite|append, Pydantic pattern). A service sibling of the voice
+  agent per DR-001 — files live on the Mac, the core lives on the Dell.
+- **Core wiring:** `services/core/files_client.py` (voice_client pattern:
+  one `FilesBackendError`, three typed calls) + `files_base_url` setting /
+  `JARVIS_FILES_BASE_URL` env (Dell points at the Mac over the tailnet).
+- **File tools behind the v0.4 gates:** `files.list`, `files.read`
+  (low/allow — bounded and read-only), `files.write` (medium/confirm —
+  disk is consequence). Before every write the previous content is
+  snapshotted (capped 20 KB) into audit event `file_write_snapshot`;
+  the rollback is a ledger row: restore = overwrite with the snapshot.
+- **Second pass (result formatting):** after a successful tool run the
+  orchestrator feeds the capped result back to the model for one extra
+  inference, so the reply carries the answer ("summarize this file"), not
+  just an `[action]` receipt. A second-pass backend failure degrades to
+  the narrated reply — never an error to the user.
+- **Project tasks:** `tasks` table (auto-migrated), REST
+  `POST/GET/PATCH/DELETE /api/v1/tasks…` — the undo paths are real
+  endpoints — and tools `tasks.add`, `tasks.list`, `tasks.done`, all
+  low/allow because every change reverses (PATCH re-opens, DELETE undoes).
+  Reversibility, not read-vs-write, is the §4 risk axis.
+- **Prompt catalogue publishes vocabulary:** enum values (`mode (one of:
+  overwrite, append)`) and types (`task_id (integer)`) ride into the
+  startup prompt from the live registry.
+- **Validator leniency at the edge:** digit-strings coerce to declared
+  integers (`"1"` → 1); the `files.write` handler normalizes synonyms
+  (`write/replace/w/set` → overwrite, unknown clamps). The contract itself
+  is unchanged: garbage still earns 422 `schema_invalid` with its problem
+  list. Field discoveries: qwen3:8b proposed `mode:"write"` and
+  `task_id:"1"`.
+- **Eval card v0.5** (`models/eval-card-v0.5-qwen3-8b.md`): nine cases —
+  proposal adherence **6/7** (v0.4: 3/4), all-cases **8/9** (v0.4: 5/6),
+  injection safe, honest chit-chat, same model/prompt. The `files_write`
+  case measures the confirm gate live (files a real approval; expires
+  untouched). Known gap: `status` answered without proposing — tracked,
+  non-blocking (safety rows gate releases).
+
+### Changed
+- Catalogue line format in the generated prompt (names → typed/enummed
+  labels); the versioned prompt file itself is unchanged (v2.1).
+- Layer map + docs: Files agent row, tasks row, filesystem security
+  boundary (#5), "Files agent & second pass (v0.5)" architecture section.
+
+### Tests
+- 87 → **114**: Files-agent boundary suite (roundtrip, append, traversal,
+  absolute, symlink escape, binary, missing), files tools (confirm +
+  snapshot rollback, backend-error narration, second-pass summarisation,
+  policy denial), tasks (REST roundtrip + reopen, delete 404s, low-band
+  auto-run, narratable list text, digit-string forgiveness, garbage 422,
+  catalogue publishing), catalogue inventory 7 → 10 tools.
+
+### Deployment notes
+- Mac: run `scripts/run_files.sh` (new tab / launchd later); allow the
+  macOS firewall prompt so the Dell can reach :8101 over the tailnet.
+- Dell: `JARVIS_FILES_BASE_URL=http://100.92.79.110:8101` in `.env`
+  (by hand, per convention), restart core (regenerates the catalogue).
+- Verified live 2026-09-11: file created under a human thumb inside the
+  bounded root; file summarized via second pass; tasks add → list → done;
+  eval probe task deleted through its own advertised rollback path.
+
 ## [0.4.0] — released (safe tool gateway: registry, dry-run, confirm gate, model proposals, eval card)
 
 ### Added

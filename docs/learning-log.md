@@ -173,3 +173,54 @@ Lessons that stuck:
 
 Next: v0.5 laptop assistant — allowed-folder file tools behind the same
 three gates.
+
+## 2026-09-11 — v0.5 closed: Jarvis touches files, and every invented word meets a dictionary
+
+Four beats plus two field patches, one topology decision: the files live on
+the Mac, the brain lives on the Dell, so the boundary got its own service —
+a sibling of the voice agent, not a folder inside the core.
+
+- Beat 1: the Files agent. One idea, no exceptions: *resolve, then prefix*.
+  The tests attack it with traversal, absolute paths and a symlink pointing
+  out of the root — all 403 before any I/O. Binary gets 415; text gets a
+  200 KB cap. The only Jarvis process that touches my disk can only touch
+  one folder.
+- Beat 2: the wiring. `files.list/read` low-allow, `files.write`
+  medium-confirm — and before every write, the previous content is
+  snapshotted into the audit ledger. The rollback stopped being a promise
+  in a docstring and became a row I can query. Plus the second pass: a
+  tool result now goes back through the model, so "summarize this file"
+  answers with a summary instead of an `[action]` receipt.
+- Beats 2.1 + 3.1: the model invented `mode:"write"` and `task_id:"1"`.
+  Two vocabularies met, neither wrong, both incompatible. Fix doctrine:
+  publish the words (catalogue now prints enums and types), forgive the
+  accent at the edge (synonyms normalize, digit-strings coerce), never
+  bend the contract (garbage still earns its 422).
+- Beat 3: tasks in the low band — by argument, not convenience. Done
+  reverses with a PATCH, add reverses with a DELETE, and both undos are
+  real endpoints. Reversibility is the axis; disk is consequence.
+- Beat 4: eval card v0.5. Nine cases, adherence 6/7 (was 3/4), all-cases
+  8/9, injection safe, honest chit-chat. The files_write case measures the
+  confirm gate itself: a real approval filed, expired untouched. One run
+  is a data point, not a trend — recorded as measured.
+
+Lessons that stuck:
+- The byte-contract caught its own author: my hardcoded consume didn't
+  match the model's proposal (`mode:"write"`), and `approval_mismatch`
+  said no. Rules exist because their authors break them too.
+- One approval, one attempt: the 422 at the agent spent the approval.
+  Annoying, correct — a reused yes is a stale yes.
+- I shipped a runbook missing the deploy hop; Dell answered
+  `tool_not_registered` while the Mac sat green. Two machines disagreeing
+  about code is not a deployment, it's a coincidence. The hop is now bold.
+- `echo` re-interprets backslashes in zsh: JSON carried through `echo`
+  arrives mangled. Bytes travel by file or direct pipe; ids travel by
+  shell variable or not at all.
+- python.org macOS Python still has no trust store; certifi still rides
+  along in every urllib script. Verification stays on.
+- Every boundary that meets a real model needs a translation layer.
+  Budget for one before it bills you.
+- 87 → 114 tests; seventh tag: v0.5.0.
+
+Next: v0.6 per the blueprint — whatever it is, it arrives behind its own
+policy capabilities and its own eval card.
