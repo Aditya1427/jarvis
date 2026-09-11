@@ -320,6 +320,70 @@ def build_registry(state: Any) -> ToolRegistry:
             "previous_bytes": data["previous_bytes"],
         }
 
+    # --- v0.5 beat 3: project tasks — low band because every change reverses --
+    def tasks_add(st: Any, params: dict) -> dict:
+        task = st.db.add_task(str(params["text"]).strip()[:500])
+        st.db.record_event(trace_id_ctx.get(), "task_created_via_tool",
+                           {"task_id": task["task_id"]})
+        return {"summary": f"added task #{task['task_id']}: {task['text'][:60]}",
+                "task": task}
+
+    def tasks_list(st: Any, params: dict) -> dict:
+        status = params.get("status") or None
+        rows = st.db.list_tasks(status, 50)
+        lines = [f"#{t['task_id']} [{t['status']}] {t['text']}" for t in rows]
+        return {"summary": f"{len(rows)} task(s)" + (f" ({status})" if status else ""),
+                "tasks": rows, "text": "\n".join(lines) or "(no tasks)"}
+
+    def tasks_done(st: Any, params: dict) -> dict:
+        task = st.db.set_task_status(int(params["task_id"]), "done")
+        if task is None:
+            raise ToolError(f"unknown task id {params['task_id']}")
+        st.db.record_event(trace_id_ctx.get(), "task_status_via_tool",
+                           {"task_id": task["task_id"], "status": "done"})
+        return {"summary": f"task #{task['task_id']} done: {task['text'][:60]}",
+                "task": task}
+
+    registry.register(ToolSpec(
+        name="tasks.add",
+        description="Add a task to the project task list.",
+        capability="tool.tasks.add",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+        rollback="DELETE /api/v1/tasks/{task_id} removes it — reversible by design.",
+        handler=tasks_add,
+    ))
+    registry.register(ToolSpec(
+        name="tasks.list",
+        description="List project tasks, optionally filtered by status (open or done).",
+        capability="tool.tasks.list",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"status": {"type": "string", "enum": ["open", "done"]}},
+            "required": [],
+        },
+        rollback="Read-only: nothing to undo.",
+        handler=tasks_list,
+    ))
+    registry.register(ToolSpec(
+        name="tasks.done",
+        description="Mark one project task as done, by its task_id.",
+        capability="tool.tasks.done",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"task_id": {"type": "integer"}},
+            "required": ["task_id"],
+        },
+        rollback="PATCH /api/v1/tasks/{task_id} with status open re-opens it — done is reversible.",
+        handler=tasks_done,
+    ))
+
     registry.register(ToolSpec(
         name="files.list",
         description="List one directory level inside the allowed file roots (Mac Files agent).",

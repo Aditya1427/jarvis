@@ -129,3 +129,33 @@ capabilities:
     risk: critical
     decision: block
     note: "Blocked until v0.8; manual snapshot only, visible indicator, retention timer."
+
+  tasks.read:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 3: REST read of the task list."
+
+  tasks.write:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 3: REST add/status-flip; every change reversible, hence low."
+
+  tasks.delete:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 3: REST hard delete — the undo path that keeps tasks.add low-risk."
+
+  tool.tasks.add:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 3: append to the project task list. Low because reversible: DELETE /api/v1/tasks/{id} undoes it."
+
+  tool.tasks.list:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 3: read-only listing, optionally filtered to open/done."
+
+  tool.tasks.done:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 3: mark a task done. Low, not medium, because done is reversible: PATCH status open undoes it. Reversibility is the axis that separates this from files.write."

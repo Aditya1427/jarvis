@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS notes (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    text       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     trace_id   TEXT,
@@ -104,6 +112,9 @@ CREATE INDEX IF NOT EXISTS idx_approvals_status ON approval_requests(status, req
 def now_utc() -> str:
     """One timestamp format everywhere: UTC ISO-8601, second precision."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+_TASK_COLS = ("SELECT task_id, text, status, created_at, updated_at FROM tasks")
 
 
 class Database:
@@ -245,6 +256,55 @@ class Database:
         """
         with closing(self._connect()) as conn, conn:
             cur = conn.execute("DELETE FROM notes WHERE note_id = ?", (note_id,))
+            return cur.rowcount > 0
+
+    # -- v0.5 beat 3: project tasks -------------------------------------------
+    def add_task(self, text: str) -> dict:
+        now = now_utc()
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "INSERT INTO tasks (text, status, created_at, updated_at)"
+                " VALUES (?, 'open', ?, ?)", (text, now, now))
+            row = conn.execute(_TASK_COLS + " WHERE task_id = ?",
+                               (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+    def get_task(self, task_id: int) -> dict | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(_TASK_COLS + " WHERE task_id = ?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_tasks(self, status: str | None = None, limit: int = 50) -> list[dict]:
+        with closing(self._connect()) as conn:
+            if status:
+                rows = conn.execute(
+                    _TASK_COLS + " WHERE status = ? ORDER BY task_id DESC LIMIT ?",
+                    (status, limit)).fetchall()
+            else:
+                rows = conn.execute(
+                    _TASK_COLS + " ORDER BY task_id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_task_status(self, task_id: int, status: str) -> dict | None:
+        """Flip open<->done. Returns the updated row, or None if unknown id.
+
+        Done is reversible (PATCH back to open) — that reversibility is why
+        the task tools sit in the LOW risk band while files.write does not.
+        """
+        now = now_utc()
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
+                (status, now, task_id))
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(_TASK_COLS + " WHERE task_id = ?", (task_id,)).fetchone()
+        return dict(row)
+
+    def delete_task(self, task_id: int) -> bool:
+        """Hard delete — the undo path for tasks.add."""
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
             return cur.rowcount > 0
 
     # -- v0.4 tool gateway audit ---------------------------------------------

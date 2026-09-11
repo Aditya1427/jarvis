@@ -52,6 +52,11 @@ from .models import (
     NoteDeleteResponse,
     NoteOut,
     NoteSearchResponse,
+    TaskCreate,
+    TaskDeleteResponse,
+    TaskListResponse,
+    TaskOut,
+    TaskStatusUpdate,
     ToolRunRequest,
     ToolRunResponse,
     ToolSpecOut,
@@ -313,6 +318,52 @@ def build_router() -> APIRouter:
             )
         st.db.record_event(trace_id_ctx.get(), "note_deleted", {"note_id": note_id})
         return NoteDeleteResponse(note_id=note_id, deleted=True)
+
+    # -- v0.5 beat 3: project tasks -------------------------------------------
+    @router.post("/api/v1/tasks", response_model=TaskOut, status_code=201, tags=["tasks"])
+    async def create_task(body: TaskCreate, request: Request) -> TaskOut:
+        st = request.app.state
+        _require_policy(request, "tasks.write")
+        task = st.db.add_task(body.text.strip())
+        st.db.record_event(trace_id_ctx.get(), "task_created",
+                           {"task_id": task["task_id"]})
+        return TaskOut(**task)
+
+    @router.get("/api/v1/tasks", response_model=TaskListResponse, tags=["tasks"])
+    async def list_tasks(
+        request: Request,
+        status: str = Query(default="", pattern="^(|open|done)$"),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> TaskListResponse:
+        st = request.app.state
+        _require_policy(request, "tasks.read")
+        rows = st.db.list_tasks(status or None, limit)
+        return TaskListResponse(count=len(rows), tasks=[TaskOut(**t) for t in rows])
+
+    @router.patch("/api/v1/tasks/{task_id}", response_model=TaskOut, tags=["tasks"])
+    async def update_task_status(
+        task_id: int, body: TaskStatusUpdate, request: Request
+    ) -> TaskOut:
+        st = request.app.state
+        _require_policy(request, "tasks.write")
+        task = st.db.set_task_status(task_id, body.status)
+        if task is None:
+            raise HTTPException(
+                status_code=404, detail={"error": "unknown_task", "task_id": task_id})
+        st.db.record_event(trace_id_ctx.get(), "task_status",
+                           {"task_id": task_id, "status": body.status})
+        return TaskOut(**task)
+
+    @router.delete("/api/v1/tasks/{task_id}", response_model=TaskDeleteResponse, tags=["tasks"])
+    async def delete_task(task_id: int, request: Request) -> TaskDeleteResponse:
+        """The undo path for tasks.add — reversible by design (blueprint §4)."""
+        st = request.app.state
+        _require_policy(request, "tasks.delete")
+        if not st.db.delete_task(task_id):
+            raise HTTPException(
+                status_code=404, detail={"error": "unknown_task", "task_id": task_id})
+        st.db.record_event(trace_id_ctx.get(), "task_deleted", {"task_id": task_id})
+        return TaskDeleteResponse(task_id=task_id, deleted=True)
 
     # -- memory (v0.3, beat 1): ranked evidence for a question ----------------
     @router.get("/api/v1/memory/evidence", response_model=EvidenceResponse, tags=["memory"])

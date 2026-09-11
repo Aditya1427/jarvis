@@ -19,7 +19,8 @@ def test_tools_list_publishes_catalogue(client):
     specs = r.json()
     assert {s["name"] for s in specs} == {
         "jarvis.status", "memory.search", "notes.list", "memory.note",
-        "files.list", "files.read", "files.write"}
+        "files.list", "files.read", "files.write",
+        "tasks.add", "tasks.list", "tasks.done"}
     search = next(s for s in specs if s["name"] == "memory.search")
     assert search["risk"] == "low"
     assert search["capability"] == "tool.memory.search"

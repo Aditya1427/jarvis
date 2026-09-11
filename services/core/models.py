@@ -170,3 +170,30 @@ class ApprovalOut(BaseModel):
     requested_at: str
     expires_at: str
     decided_by: str | None = None
+
+
+# --- v0.5 beat 3: project tasks ------------------------------------------------
+class TaskCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class TaskStatusUpdate(BaseModel):
+    status: str = Field(pattern="^(open|done)$")
+
+
+class TaskOut(BaseModel):
+    task_id: int
+    text: str
+    status: str
+    created_at: str
+    updated_at: str
+
+
+class TaskListResponse(BaseModel):
+    count: int
+    tasks: list[TaskOut]
+
+
+class TaskDeleteResponse(BaseModel):
+    task_id: int
+    deleted: bool
