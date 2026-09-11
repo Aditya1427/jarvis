@@ -104,10 +104,20 @@ def validate_input(spec: ToolSpec, params: dict) -> dict:
         if decl is None:
             problems.append(f"unknown input '{key}'")
             continue
-        expected = _SCHEMA_TYPES.get(str(decl.get("type", "string")))
+        declared = str(decl.get("type", "string"))
+        # v0.5 beat 3.1: forgive surface noise — the model narrates chat, and
+        # chat speaks in text, so "1" arrives where an integer was declared.
+        # Digit-strings coerce; everything else stays strict ("abc", "1.5"
+        # still fail). Field discovery: tasks.done got task_id="1".
+        if declared == "integer" and isinstance(value, str):
+            candidate = value.strip()
+            if candidate.lstrip("-").isdigit():
+                value = int(candidate)
+                params[key] = value
+        expected = _SCHEMA_TYPES.get(declared)
         if expected is not None and not isinstance(value, expected):
-            problems.append(f"input '{key}' must be of type {decl.get('type')}")
-        elif str(decl.get("type")) in ("integer", "number") and isinstance(value, bool):
+            problems.append(f"input '{key}' must be of type {declared}")
+        elif declared in ("integer", "number") and isinstance(value, bool):
             # Python quirk: isinstance(True, int) is True. JSON true is
             # not a number; refuse it explicitly.
             problems.append(f"input '{key}' must be of type {decl.get('type')}")

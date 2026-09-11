@@ -81,3 +81,31 @@ def test_tasks_policy_denial_when_capability_missing(settings, tmp_path):
     r = client.post("/api/v1/tools/run", json={
         "tool": "tasks.add", "input": {"text": "blocked"}})
     assert r.json()["summary"] == "policy:deny"
+
+
+def test_tasks_done_forgives_digit_string(client):
+    """Field discovery (v0.5 beat 3.1): chat speaks in text — the model
+    proposed task_id="1". Coercion at the edge; the contract stays strict."""
+    added = client.post("/api/v1/tools/run", json={
+        "tool": "tasks.add", "input": {"text": "coercion lap"}}).json()
+    task_id = added["detail"]["task"]["task_id"]
+    r = client.post("/api/v1/tools/run", json={
+        "tool": "tasks.done", "input": {"task_id": str(task_id)}})
+    body = r.json()
+    assert body["status"] == "ok"
+    assert body["detail"]["task"]["status"] == "done"
+
+
+def test_tasks_done_still_rejects_garbage(client):
+    r = client.post("/api/v1/tools/run", json={
+        "tool": "tasks.done", "input": {"task_id": "not-a-number"}})
+    assert r.status_code == 422  # schema violations are a distinct HTTP verdict
+    detail = r.json()["detail"]
+    assert detail["error"] == "schema_invalid"
+    assert any("task_id" in p for p in detail["problems"])
+
+
+def test_prompt_catalogue_publishes_types(settings):
+    from services.core.app import create_app
+    prompt = create_app(settings).state.system_prompt
+    assert "task_id (integer)" in prompt

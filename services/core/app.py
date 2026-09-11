@@ -88,8 +88,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         parts = []
         for name, p in sorted(spec.input_schema.get("properties", {}).items()):
             enum = p.get("enum")
-            parts.append(f"{name} (one of: {', '.join(map(str, enum))})"
-                         if enum else name)
+            typ = p.get("type")
+            if enum:
+                parts.append(f"{name} (one of: {', '.join(map(str, enum))})")
+            elif typ and typ != "string":
+                # v0.5 beat 3.1: publish types too — a model that can't see
+                # "integer" will happily propose "1".
+                parts.append(f"{name} ({typ})")
+            else:
+                parts.append(name)
         return ", ".join(parts) or "none"
 
     app.state.system_prompt += "\n\nRegistered tools (propose ONLY these):\n" + "\n".join(
