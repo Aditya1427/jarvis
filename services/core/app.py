@@ -82,9 +82,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # The model may only propose what the registry knows: the live catalogue
     # is appended to the versioned system prompt at startup, so the prompt
     # can never advertise a tool the gateway would refuse.
+    def _fmt_props(spec) -> str:
+        # v0.5 beat 2.1: publish the enum vocabulary, not just property names —
+        # a model that can't see the legal words invents its own ("write").
+        parts = []
+        for name, p in sorted(spec.input_schema.get("properties", {}).items()):
+            enum = p.get("enum")
+            parts.append(f"{name} (one of: {', '.join(map(str, enum))})"
+                         if enum else name)
+        return ", ".join(parts) or "none"
+
     app.state.system_prompt += "\n\nRegistered tools (propose ONLY these):\n" + "\n".join(
         f"- {s.name}: {s.description} "
-        f"input properties: {sorted(s.input_schema.get('properties', {}))} "
+        f"input properties: {_fmt_props(s)} "
         f"required: {s.input_schema.get('required', [])}"
         for s in app.state.tools.list()
     )

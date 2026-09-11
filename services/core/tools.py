@@ -293,7 +293,14 @@ def build_registry(state: Any) -> ToolRegistry:
 
     def files_write(st: Any, params: dict) -> dict:
         base = st.settings.files_base_url
-        mode = str(params.get("mode", "overwrite"))
+        # v0.5 beat 2.1: forgive the model's synonyms ("write"), clamp the
+        # rest — the agent's contract stays strict, the tool layer absorbs
+        # vocabulary drift. Field discovery: qwen3 proposed mode="write".
+        mode = str(params.get("mode", "overwrite")).lower().strip()
+        if mode in ("write", "replace", "w", "set"):
+            mode = "overwrite"
+        if mode not in ("overwrite", "append"):
+            mode = "overwrite"
         previous = None
         try:
             previous = files_client.read_file(base, params["path"])["text"]
@@ -349,7 +356,7 @@ def build_registry(state: Any) -> ToolRegistry:
             "properties": {
                 "path": {"type": "string"},
                 "content": {"type": "string"},
-                "mode": {"type": "string"},
+                "mode": {"type": "string", "enum": ["overwrite", "append"]},
             },
             "required": ["path", "content"],
         },

@@ -128,3 +128,35 @@ def test_chat_second_pass_summarises_tool_result(client, stub_agent, monkeypatch
     assert "Summary: the readme describes v0.5 file access." in body["reply"]
     assert "[action] ran files.read" in body["reply"]
     assert calls["n"] == 2
+
+
+def test_files_write_normalizes_model_synonyms(client, stub_agent, monkeypatch):
+    """Field discovery (v0.5 beat 2.1): qwen3 proposed mode='write'. The tool
+    layer forgives synonyms; the agent's strict contract never sees them."""
+    seen = []
+
+    def capture_write(base, path, content, mode="overwrite"):
+        seen.append(mode)
+        stub_agent[path] = content
+        return {"path": path, "mode": mode, "bytes_written": len(content),
+                "existed": False, "previous_bytes": 0}
+
+    monkeypatch.setattr(fc, "write_file", capture_write)
+    first = client.post("/api/v1/tools/run", json={
+        "tool": "files.write",
+        "input": {"path": "x.md", "content": "hi", "mode": "write"}})
+    aid = first.json()["approval_id"]
+    client.post(f"/api/v1/approvals/{aid}/decide", json={"approve": True})
+    second = client.post("/api/v1/tools/run", json={
+        "tool": "files.write",
+        "input": {"path": "x.md", "content": "hi", "mode": "write"},
+        "approval_id": aid})
+    assert second.json()["status"] == "ok"
+    assert seen == ["overwrite"]  # normalized before it ever left the core
+
+
+def test_prompt_catalogue_publishes_enum_vocabulary(settings):
+    from services.core.app import create_app
+    app = create_app(settings)
+    prompt = app.state.system_prompt
+    assert "mode (one of: overwrite, append)" in prompt
