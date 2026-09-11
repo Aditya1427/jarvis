@@ -95,6 +95,21 @@ capabilities:
     decision: allow
     note: "v0.4 beat 2: list and decide pending approval requests — the human confirmation surface itself."
 
+  tool.files.list:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 2: one-level listing inside JARVIS_FILES_ROOTS via the Mac Files agent; the agent's roots are the disk boundary."
+
+  tool.files.read:
+    risk: low
+    decision: allow
+    note: "v0.5 beat 2: read text inside the roots (capped ~200 KB, binary refused); summarisation happens in chat's second pass."
+
+  tool.files.write:
+    risk: medium
+    decision: confirm
+    note: "v0.5 beat 2: write/append inside the roots. Confirm-gated; the pre-write content is snapshotted into audit event file_write_snapshot — that snapshot IS the rollback."
+
   files.write:
     risk: high
     decision: block

@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     # The voice microservice (faster-whisper) runs on the Mac; the Dell proxies
     # browser audio to it over the LAN. Keep audio out of the 3.2 GB box.
     voice_base_url: str = "http://127.0.0.1:8100"
+    files_base_url: str = "http://127.0.0.1:8101"  # v0.5: Mac Files agent
     voice_timeout_s: float = 30.0
 
     # --- safety -----------------------------------------------------------

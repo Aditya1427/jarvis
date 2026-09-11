@@ -37,7 +37,7 @@ from .actions import act_on_proposal, parse_proposed_action
 from .db import now_utc
 from .logging_setup import trace_id_ctx
 from .memory import format_evidence_block, retrieve_evidence
-from .model_backend import generate_reply
+from .model_backend import ModelBackendError, generate_reply
 from .models import (
     ApprovalDecideRequest,
     ApprovalOut,
@@ -194,6 +194,26 @@ def build_router() -> APIRouter:
                 "approval_id": outcome.approval_id,
                 "expires_at": outcome.expires_at,
             }
+            # v0.5 beat 2 — result formatting (blueprint orchestrator row):
+            # a successful tool run feeds a SECOND model pass so the reply
+            # contains the answer the tool made possible ("summarise this
+            # file"), not just a narration line. Capped, and a backend
+            # failure here degrades to the narrated reply, never an error.
+            if outcome.status == "ok" and outcome.detail:
+                blob = json.dumps(outcome.detail, default=str)[:4000]
+                follow_up = (
+                    f"A tool you proposed just ran successfully.\n"
+                    f"Tool result:\n{blob}\n\n"
+                    f"Using that result, answer the user's original request "
+                    f"concisely. Do not propose another action."
+                )
+                try:
+                    second = await generate_reply(
+                        st.settings, st.system_prompt, [], follow_up)
+                    reply_text = f"{second.text}\n\n{line}"
+                except ModelBackendError:
+                    log.warning("second pass failed; keeping narrated reply",
+                                extra={"event": "second_pass_failed"})
 
         # 6. Persist the answer + audit event, return a typed response.
         st.db.add_message(

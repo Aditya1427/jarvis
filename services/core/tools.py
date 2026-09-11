@@ -33,6 +33,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .db import now_utc
+from . import files_client
+from .files_client import FilesBackendError
+from .logging_setup import trace_id_ctx
 
 log = logging.getLogger("jarvis.tools")
 
@@ -269,6 +272,89 @@ def build_registry(state: Any) -> ToolRegistry:
         },
         rollback="Delete the returned note_id via DELETE /api/v1/notes/{id}.",
         handler=memory_note,
+    ))
+
+    # --- v0.5 beat 2: the Mac Files agent, behind the same three gates ----
+    def files_list(st: Any, params: dict) -> dict:
+        data = files_client.list_dir(st.settings.files_base_url, params.get("path", ""))
+        return {
+            "summary": f"{data['count']} entries under /{data['path']}",
+            "count": data["count"],
+            "entries": data["entries"][:50],
+        }
+
+    def files_read(st: Any, params: dict) -> dict:
+        data = files_client.read_file(st.settings.files_base_url, params["path"])
+        return {
+            "summary": f"read {params['path']} ({data['bytes']} bytes)",
+            "text": data["text"],
+            "truncated": data["truncated"],
+        }
+
+    def files_write(st: Any, params: dict) -> dict:
+        base = st.settings.files_base_url
+        mode = str(params.get("mode", "overwrite"))
+        previous = None
+        try:
+            previous = files_client.read_file(base, params["path"])["text"]
+        except FilesBackendError:
+            previous = None  # new file, or agent refused the read: snapshot stays empty
+        data = files_client.write_file(base, params["path"], params["content"], mode)
+        # Rollback material: the pre-write content, capped, in the audit
+        # trail. Restore = files.write overwrite with this snapshot.
+        st.db.record_event(trace_id_ctx.get(), "file_write_snapshot", {
+            "path": params["path"], "mode": mode,
+            "previous": (previous or "")[:20000],
+        })
+        return {
+            "summary": f"wrote {params['path']} ({data['bytes_written']} bytes, {mode})",
+            "bytes_written": data["bytes_written"],
+            "existed": data["existed"],
+            "previous_bytes": data["previous_bytes"],
+        }
+
+    registry.register(ToolSpec(
+        name="files.list",
+        description="List one directory level inside the allowed file roots (Mac Files agent).",
+        capability="tool.files.list",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": [],
+        },
+        rollback="Read-only: nothing to undo.",
+        handler=files_list,
+    ))
+    registry.register(ToolSpec(
+        name="files.read",
+        description="Read a text file inside the allowed roots (capped, binary refused).",
+        capability="tool.files.read",
+        risk="low",
+        input_schema={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+        rollback="Read-only: nothing to undo.",
+        handler=files_read,
+    ))
+    registry.register(ToolSpec(
+        name="files.write",
+        description="Write or append a text file inside the allowed roots (confirm-gated).",
+        capability="tool.files.write",
+        risk="medium",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "mode": {"type": "string"},
+            },
+            "required": ["path", "content"],
+        },
+        rollback="Pre-write content is snapshotted in audit event 'file_write_snapshot'; restore by overwriting with it.",
+        handler=files_write,
     ))
     return registry
 
