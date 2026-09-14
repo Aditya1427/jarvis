@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- v0.6 beat 0: Voice service as a real macOS service. Same template rule.
+     Note: the model loads at boot, so /health may take ~20-30 s after start. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jarvis.voice</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO__/scripts/run_voice.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__REPO__</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/jarvis-voice.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/jarvis-voice.err.log</string>
+</dict>
+</plist>

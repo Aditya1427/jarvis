@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- v0.6 beat 0: Files agent as a real macOS service (KeepAlive + RunAtLoad).
+     Template: scripts/install_launchd.sh fills __REPO__ and __HOME__ per machine
+     (same doctrine as .env — machine-specific values never live in git). -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jarvis.files</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO__/scripts/run_files.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__REPO__</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/jarvis-files.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/jarvis-files.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>JARVIS_FILES_ROOTS</key>
+        <string>__HOME__/Documents/Jarvis</string>
+    </dict>
+</dict>
+</plist>
