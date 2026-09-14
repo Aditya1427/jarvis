@@ -75,8 +75,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.policy = PolicyEngine.from_file(settings.policy_path)
     app.state.system_prompt = _load_system_prompt(settings.system_prompt_path)
     app.state.started_at = time.time()
-    # Runtime-mutable copy of the kill switch (admin endpoint can flip it).
-    app.state.kill_switch = bool(settings.kill_switch_enabled)
+    # v0.5.1 H1: the kill switch persists in SQLite — a fail-safe that dies
+    # on restart is not a fail-safe (review finding). The DB is the source of
+    # truth; the .env default only SEEDS a virgin database; an unreadable
+    # state at startup means HALTED. Resuming after an incident is always an
+    # explicit admin action, never a restart side effect.
+    try:
+        persisted = db.get_kill_switch()
+        if persisted is None:
+            persisted = bool(settings.kill_switch_enabled)
+            db.set_state("kill_switch_paused", "1" if persisted else "0")
+        app.state.kill_switch = persisted
+    except Exception:
+        app.state.kill_switch = True
+        log.error("kill-switch state unreadable at startup: failing CLOSED",
+                  extra={"event": "kill_switch_fail_closed"})
     # v0.4 tool gateway: the whitelist of registered tools (deny by default).
     app.state.tools = build_registry(app.state)
     # The model may only propose what the registry knows: the live catalogue

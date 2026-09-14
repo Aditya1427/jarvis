@@ -91,6 +91,18 @@ class ToolOutcome:
     reason: str | None = None
 
 
+def kill_switch_engaged(state: Any) -> bool:
+    """v0.5.1 H1: the persisted switch is the truth, and ANY read failure
+    means HALTED (fail-closed). The .env default only seeds a virgin DB."""
+    try:
+        persisted = state.db.get_kill_switch()
+    except Exception:
+        return True
+    if persisted is not None:
+        return persisted
+    return bool(getattr(state, "kill_switch", True))
+
+
 def validate_input(spec: ToolSpec, params: dict) -> dict:
     """Enforce the declared contract: required keys present, declared
     types honoured, unknown keys refused (typos must not slip through
@@ -203,7 +215,7 @@ def build_registry(state: Any) -> ToolRegistry:
             "version": st.settings.version,
             "backend": st.settings.model_backend,
             "uptime_s": round(_time.time() - st.started_at, 1),
-            "kill_switch": bool(st.kill_switch),
+            "kill_switch": kill_switch_engaged(st),
             "db_ok": st.db.health_check(),
         }
 
@@ -503,7 +515,8 @@ def gateway_run(
                               summary=f"policy:{decision.decision}", reason=decision.note)
 
     # The kill switch pauses tool actions with everything else.
-    if state.kill_switch:
+    # v0.5.1 H1: consulted from persisted state, fail-closed on any error.
+    if kill_switch_engaged(state):
         state.db.record_tool_call(trace_id, spec.name, input_json,
                                   int(dry_run), "denied", "kill_switch")
         return GatewayOutcome("denied", risk=spec.risk, capability=spec.capability,

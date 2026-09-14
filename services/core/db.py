@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS notes (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS service_state (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tasks (
     task_id    INTEGER PRIMARY KEY AUTOINCREMENT,
     text       TEXT NOT NULL,
@@ -306,6 +312,27 @@ class Database:
         with closing(self._connect()) as conn, conn:
             cur = conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
             return cur.rowcount > 0
+
+    # -- v0.5.1 H1: persistent service state ----------------------------------
+    def get_state(self, key: str) -> str | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT value FROM service_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_state(self, key: str, value: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO service_state (key, value, updated_at) VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value,"
+                " updated_at = excluded.updated_at",
+                (key, value, now_utc()))
+
+    def get_kill_switch(self) -> bool | None:
+        """The persisted kill-switch truth. None = virgin database (the .env
+        default seeds it); any DB error propagates so callers can fail closed."""
+        raw = self.get_state("kill_switch_paused")
+        return None if raw is None else raw == "1"
 
     # -- v0.4 tool gateway audit ---------------------------------------------
     def record_tool_call(

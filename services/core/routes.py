@@ -62,7 +62,7 @@ from .models import (
     ToolSpecOut,
     VoiceSpeakRequest,
 )
-from .tools import ToolError, gateway_run
+from .tools import ToolError, gateway_run, kill_switch_engaged
 from .voice_client import VoiceBackendError, speak_text, transcribe_audio
 
 log = logging.getLogger("jarvis.routes")
@@ -104,7 +104,7 @@ def build_router() -> APIRouter:
         st = request.app.state
         s = st.settings
         db_ok = st.db.health_check()
-        halted = bool(st.kill_switch)
+        halted = kill_switch_engaged(st)  # v0.5.1 H1: persisted, fail-closed
         status = "halted" if halted else ("ok" if db_ok else "degraded")
         model = s.ollama_model if s.model_backend == "ollama" else "mock-echo"
         return HealthResponse(
@@ -127,7 +127,7 @@ def build_router() -> APIRouter:
         trace_id = trace_id_ctx.get()
 
         # 1. Kill switch: the obvious software "stop everything" control.
-        if st.kill_switch:
+        if kill_switch_engaged(st):  # v0.5.1 H1
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -556,11 +556,31 @@ def build_router() -> APIRouter:
         st = request.app.state
         _check_admin_token(st, x_admin_token)
         _require_policy(request, "admin.kill_switch")
-        st.kill_switch = bool(body.enabled)
-        st.db.record_event(trace_id_ctx.get(), "kill_switch_toggled", {"enabled": st.kill_switch})
+        engage = bool(body.enabled)
+        # v0.5.1 H1: persist FIRST — the DB is the truth across restarts.
+        # Engaging always takes effect (the fail-safe direction); RESUMING
+        # requires a successful persist, so a restart can never silently
+        # re-arm tools after an incident.
+        persisted = True
+        try:
+            st.db.set_state("kill_switch_paused", "1" if engage else "0")
+        except Exception:
+            persisted = False
+        if engage or persisted:
+            st.kill_switch = engage
+        try:
+            st.db.record_event(trace_id_ctx.get(), "kill_switch_toggled",
+                               {"enabled": engage, "persisted": persisted})
+        except Exception:
+            log.warning("kill-switch toggle audit write failed",
+                        extra={"event": "audit_write_failed"})
+        if not persisted:
+            raise HTTPException(status_code=500, detail={
+                "error": "state_persist_failed", "kill_switch": st.kill_switch})
         log.warning(
-            "kill switch toggled", extra={"event": "kill_switch", "detail": {"enabled": st.kill_switch}}
+            "kill switch toggled", extra={"event": "kill_switch", "detail": {"enabled": engage}}
         )
-        return {"kill_switch": st.kill_switch, "trace_id": trace_id_ctx.get()}
+        return {"kill_switch": st.kill_switch, "persisted": True,
+                "trace_id": trace_id_ctx.get()}
 
     return router
