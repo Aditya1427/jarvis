@@ -1,0 +1,16 @@
+# Daily trigger for jarvis-backup.service (v0.5.1 H3).
+#   systemctl list-timers jarvis-backup.timer    # when does it fire next?
+#   sudo systemctl enable --now jarvis-backup.timer
+
+[Unit]
+Description=Run the Jarvis DB backup daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+# Persistent: if the box was OFF at 03:30, the missed run fires at next boot.
+Persistent=true
+# Spread the wake-up a little; never hammer a just-booted disk.
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

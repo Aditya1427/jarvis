@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
-# v0.6 beat 0 — install BOTH Mac agents as launchd services. Run ON THE MAC.
+# v0.6 beat 0 (+v0.5.1 H3) — install ALL Mac launchd jobs. Run ON THE MAC.
+#   files + voice agents (KeepAlive) and the daily backup puller (calendar).
 #
 #   1. First stop the Terminal-tab agents (Ctrl-C in each tab) — two things
 #      cannot own port 8100/8101 at once.
@@ -15,7 +16,7 @@ REPO="$(pwd)"
 U="$(id -u)"
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 
-for svc in files voice; do
+for svc in files voice backuppull; do
   dst="$HOME/Library/LaunchAgents/com.jarvis.$svc.plist"
   sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" \
       "deploy/com.jarvis.$svc.plist" > "$dst"

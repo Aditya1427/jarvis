@@ -1,0 +1,24 @@
+# systemd oneshot: the daily Jarvis DB backup (v0.5.1 H3).
+# __USER__ and __REPO_DIR__ are filled at install time (sed, see runbook) —
+# same template doctrine as jarvis-core.service.
+#
+# Useful commands:
+#   sudo systemctl start jarvis-backup.service          # run a backup NOW
+#   journalctl -u jarvis-backup.service -n 30 --no-pager  # the receipt it printed
+#   cat ~/jarvis/backups/latest.json                    # newest receipt on disk
+
+[Unit]
+Description=Jarvis DB backup (VACUUM INTO + sha256 + integrity + retention)
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+ExecStart=__REPO_DIR__/.venv/bin/python __REPO_DIR__/scripts/backup_db.py
+# Be polite to the live database's disk:
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target
