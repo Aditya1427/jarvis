@@ -27,6 +27,7 @@ Design notes (teaching)
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -89,6 +90,12 @@ class ToolOutcome:
     summary: str
     detail: dict | None = None
     reason: str | None = None
+
+
+# v0.5.1 H2: the rollback snapshot cap, in characters. An overwrite whose
+# previous content cannot be fully snapshotted is refused up front — the
+# rollback promise never silently breaks.
+SNAPSHOT_CAP = 20000
 
 
 def kill_switch_engaged(state: Any) -> bool:
@@ -323,17 +330,37 @@ def build_registry(state: Any) -> ToolRegistry:
             mode = "overwrite"
         if mode not in ("overwrite", "append"):
             mode = "overwrite"
-        previous = None
+        previous, truncated, prev_err = None, False, None
         try:
-            previous = files_client.read_file(base, params["path"])["text"]
-        except FilesBackendError:
-            previous = None  # new file, or agent refused the read: snapshot stays empty
+            prev_data = files_client.read_file(base, params["path"])
+            previous = prev_data["text"]
+            truncated = bool(prev_data.get("truncated"))
+        except FilesBackendError as exc:
+            prev_err = str(exc)
+        # v0.5.1 H2: ROLLBACK HONESTY. Refuse an overwrite up front when the
+        # previous content cannot be fully snapshotted: over the cap, served
+        # truncated, or unreadable for any reason other than "does not exist"
+        # (binary, agent down). Append stays allowed — it destroys nothing;
+        # the old bytes remain on disk as a prefix.
+        if mode == "overwrite":
+            over_cap = previous is not None and (len(previous) > SNAPSHOT_CAP or truncated)
+            unreadable = previous is None and prev_err is not None and "404" not in prev_err
+            if over_cap or unreadable:
+                raise ToolError("rollback_cap_exceeded", [
+                    f"existing content at '{params['path']}' cannot be fully "
+                    f"snapshotted (cap {SNAPSHOT_CAP} chars); an overwrite would be "
+                    "irreversible - use append, or edit the file manually"])
         data = files_client.write_file(base, params["path"], params["content"], mode)
-        # Rollback material: the pre-write content, capped, in the audit
-        # trail. Restore = files.write overwrite with this snapshot.
+        # Rollback material: pre-write content plus SHA-256 hashes, so a
+        # restore can be VERIFIED against what was there, not hoped for.
         st.db.record_event(trace_id_ctx.get(), "file_write_snapshot", {
             "path": params["path"], "mode": mode,
-            "previous": (previous or "")[:20000],
+            "previous": (previous or "")[:SNAPSHOT_CAP],
+            "previous_bytes": len(previous) if previous is not None else None,
+            "previous_sha256": (hashlib.sha256(previous.encode("utf-8")).hexdigest()
+                                if previous is not None else None),
+            "content_sha256": hashlib.sha256(
+                str(params["content"]).encode("utf-8")).hexdigest(),
         })
         return {
             "summary": f"wrote {params['path']} ({data['bytes_written']} bytes, {mode})",
@@ -434,7 +461,10 @@ def build_registry(state: Any) -> ToolRegistry:
     ))
     registry.register(ToolSpec(
         name="files.write",
-        description="Write or append a text file inside the allowed roots (confirm-gated).",
+        description="Write or append a text file inside the allowed roots "
+                    "(confirm-gated). Overwrites are refused when the existing "
+                    "file cannot be fully snapshotted for rollback (over 20000 "
+                    "chars, or not text).",
         capability="tool.files.write",
         risk="medium",
         input_schema={
@@ -446,7 +476,10 @@ def build_registry(state: Any) -> ToolRegistry:
             },
             "required": ["path", "content"],
         },
-        rollback="Pre-write content is snapshotted in audit event 'file_write_snapshot'; restore by overwriting with it.",
+        rollback="Pre-write content is snapshotted in audit event "
+                 "'file_write_snapshot' with SHA-256 hashes; restore by "
+                 "overwriting with it. Overwrites that would break this "
+                 "promise are refused up front; agent writes are atomic.",
         handler=files_write,
     ))
     return registry

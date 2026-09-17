@@ -93,3 +93,31 @@ def test_binary_file_refused(agent):
 def test_missing_file_is_404(agent):
     client, root = agent
     assert client.get("/read", params={"path": "nope.md"}).status_code == 404
+
+
+def test_write_leaves_no_temp_files(agent):
+    """v0.5.1 H2: atomic writes must not litter — after a successful write
+    the directory holds exactly what it should, no .jarvis-write-* scraps."""
+    client, root = agent
+    r = client.post("/write", json={"path": "clean.md", "content": "atomic"})
+    assert r.status_code == 200
+    assert sorted(os.listdir(root)) == ["clean.md", "notes"]
+
+
+def test_failed_replace_preserves_original(agent, monkeypatch):
+    """The crash-mid-write lap: if the final rename fails, the ORIGINAL file
+    must survive intact and the temp file must be cleaned up."""
+    client, root = agent
+    (root / "orig.md").write_text("precious", encoding="utf-8")
+
+    import services.files.app as files_app
+
+    def boom(src, dst):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(files_app.os, "replace", boom)
+    r = client.post("/write", json={"path": "orig.md", "content": "clobber"})
+    assert r.status_code == 500
+    assert r.json()["detail"]["error"] == "write_failed"
+    assert (root / "orig.md").read_text(encoding="utf-8") == "precious"
+    assert not [p for p in os.listdir(root) if p.startswith(".jarvis-write-")]

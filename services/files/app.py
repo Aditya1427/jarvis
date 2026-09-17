@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -173,8 +174,25 @@ def create_app(settings: FileSettings | None = None) -> FastAPI:
         target.parent.mkdir(parents=True, exist_ok=True)
         existed = target.is_file()
         previous_bytes = target.stat().st_size if existed else 0
-        with target.open("a" if body.mode == "append" else "w", encoding="utf-8") as fh:
-            fh.write(body.content)
+        # v0.5.1 H2: atomic write — temp file in the SAME directory, then
+        # os.replace (atomic on POSIX). A crash mid-write can never leave a
+        # half-written file: either the old file survives intact or the new
+        # one exists complete. Append is read-concat-replace: atomic too.
+        if body.mode == "append" and existed:
+            new_text = target.read_text(encoding="utf-8") + body.content
+        else:
+            new_text = body.content
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".jarvis-write-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(new_text)
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise HTTPException(status_code=500, detail={"error": "write_failed"})
         log.info("file written", extra={
             "event": "file_write", "path": str(target.relative_to(root)),
             "mode": body.mode, "bytes": len(body.content)})
