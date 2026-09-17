@@ -91,11 +91,11 @@ def build_router() -> APIRouter:
                 },
             )
 
-    def _check_admin_token(state, supplied: str) -> None:
+    def _check_admin_token(state, supplied: str, endpoint: str = "kill-switch") -> None:
         expected = str(state.settings.admin_token).encode("utf-8")
         got = str(supplied or "").encode("utf-8")
         if not secrets.compare_digest(got, expected):
-            state.db.record_event(trace_id_ctx.get(), "admin_auth_failed", {"endpoint": "kill-switch"})
+            state.db.record_event(trace_id_ctx.get(), "admin_auth_failed", {"endpoint": endpoint})
             raise HTTPException(status_code=403, detail={"error": "invalid_admin_token"})
 
     # -- health --------------------------------------------------------------
@@ -324,6 +324,11 @@ def build_router() -> APIRouter:
     async def create_task(body: TaskCreate, request: Request) -> TaskOut:
         st = request.app.state
         _require_policy(request, "tasks.write")
+        # v0.5.1 H4 (finding #9): an unbounded open list is a slow leak.
+        open_rows = st.db.list_tasks(status="open", limit=st.settings.max_open_tasks)
+        if len(open_rows) >= st.settings.max_open_tasks:
+            raise HTTPException(status_code=409, detail={
+                "error": "too_many_open_tasks", "max": st.settings.max_open_tasks})
         task = st.db.add_task(body.text.strip())
         st.db.record_event(trace_id_ctx.get(), "task_created",
                            {"task_id": task["task_id"]})
@@ -406,6 +411,11 @@ def build_router() -> APIRouter:
         data = await audio.read()
         if not data:
             raise HTTPException(status_code=422, detail={"error": "empty_audio"})
+        # v0.5.1 H4 (finding #9): cap the upload before it can exhaust the box.
+        if len(data) > st.settings.max_audio_bytes:
+            raise HTTPException(status_code=413, detail={
+                "error": "audio_too_large",
+                "max_bytes": st.settings.max_audio_bytes})
         try:
             result = await transcribe_audio(
                 st.settings,
@@ -517,10 +527,15 @@ def build_router() -> APIRouter:
     @router.post("/api/v1/approvals/{approval_id}/decide", response_model=ApprovalOut, tags=["safety"])
     async def decide_approval(
         approval_id: str, body: ApprovalDecideRequest, request: Request,
+        x_admin_token: str = Header(default=""),
     ) -> ApprovalOut:
         """The human answers. Only a *pending* request can be decided —
         expired or already-spent approvals are immutable history."""
         st = request.app.state
+        # v0.5.1 H4 (review finding #3): the thumb now carries identity.
+        # Anyone on the tailnet could decide before; only the admin-token
+        # holder can now — and the row records who decided, not "ui-user".
+        _check_admin_token(st, x_admin_token, endpoint="approval-decide")
         _require_policy(request, "approvals.manage")
         approval = st.db.get_approval(approval_id)
         if approval is None:
@@ -529,7 +544,7 @@ def build_router() -> APIRouter:
             raise HTTPException(status_code=409, detail={
                 "error": "approval_not_decidable", "status": approval["status"]})
         new_status = "approved" if body.approve else "denied"
-        st.db.set_approval_status(approval_id, new_status, decided_by="ui-user")
+        st.db.set_approval_status(approval_id, new_status, decided_by="admin-token")
         st.db.record_event(trace_id_ctx.get(), "approval_decided", {
             "approval_id": approval_id, "decision": new_status,
         })
@@ -538,7 +553,7 @@ def build_router() -> APIRouter:
             approval_id=approval_id, tool_name=fresh.get("tool_name", approval["tool_name"]),
             input=json.loads(approval["input_json"] or "{}"), risk=approval["risk"],
             status=new_status, requested_at=approval["requested_at"],
-            expires_at=approval["expires_at"], decided_by="ui-user",
+            expires_at=approval["expires_at"], decided_by="admin-token",
         )
 
     @router.get("/api/v1/policy", tags=["safety"])

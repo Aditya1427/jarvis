@@ -64,8 +64,12 @@ def test_kill_switch_halts_and_resumes_chat(client, admin_headers):
     assert client.post("/api/v1/chat", json={"message": "back?"}).status_code == 200
 
 
-def test_kill_switch_requires_valid_token(client, admin_headers):
-    assert client.post("/api/v1/admin/kill-switch", json={"enabled": True}).status_code == 403
+def test_kill_switch_requires_valid_token(app, client, admin_headers):
+    # v0.5.1 H4: the default `client` fixture now carries the admin token
+    # (decide needs it), so the "no token at all" negative is explicit.
+    from fastapi.testclient import TestClient
+    bare = TestClient(app)
+    assert bare.post("/api/v1/admin/kill-switch", json={"enabled": True}).status_code == 403
     wrong = {"X-Admin-Token": "definitely-wrong"}
     assert client.post("/api/v1/admin/kill-switch", json={"enabled": True}, headers=wrong).status_code == 403
     # and the failed attempts were audit-logged

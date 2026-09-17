@@ -35,7 +35,12 @@ def app(settings):
 
 @pytest.fixture()
 def client(app) -> TestClient:
-    return TestClient(app)
+    # v0.5.1 H4: approval-decide now requires the admin token. The default
+    # client carries it so flow tests stay about flows; identity negatives
+    # build a bare TestClient(app) without the header on purpose.
+    c = TestClient(app)
+    c.headers.update({"X-Admin-Token": TEST_ADMIN_TOKEN})
+    return c
 
 
 @pytest.fixture()

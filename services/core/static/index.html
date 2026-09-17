@@ -291,14 +291,39 @@ async function loadMemory() {
 // --- v0.4 approvals: the human confirmation dialog (blueprint §4) ---------
 // A confirm-gated tool run files an approval request instead of acting.
 // This panel is where the human sees exactly what would happen and answers.
+// v0.5.1 H4: the thumb carries identity — decide needs the admin token.
+// Asked for once per browser, kept in localStorage, sent on every decide.
+// A 403 offers one re-entry (the token may have rotated in the server .env).
+function adminToken() {
+  let t = localStorage.getItem('jarvis.adminToken');
+  if (!t) {
+    t = prompt('Approving needs the Jarvis admin token (JARVIS_ADMIN_TOKEN in the server .env):') || '';
+    t = t.trim();
+    if (t) localStorage.setItem('jarvis.adminToken', t);
+  }
+  return t;
+}
+
+async function sendDecision(id, approve, token) {
+  return fetch('/api/v1/approvals/' + id + '/decide', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+    body: JSON.stringify({ approve: approve }),
+  });
+}
+
 async function decideApproval(id, approve, btn) {
   btn.disabled = true;
   try {
-    const r = await fetch('/api/v1/approvals/' + id + '/decide', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ approve: approve }),
-    });
+    let r = await sendDecision(id, approve, adminToken());
+    if (r.status === 403) {
+      localStorage.removeItem('jarvis.adminToken');
+      const t = (prompt('Token rejected. Enter the admin token:') || '').trim();
+      if (t) {
+        localStorage.setItem('jarvis.adminToken', t);
+        r = await sendDecision(id, approve, t);
+      }
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     loadApprovals();
   } catch (err) {

@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     admin_token: str = "change-me"  # protects admin endpoints; set a long random string in .env
     kill_switch_enabled: bool = False  # initial state; can be toggled at runtime
     approval_ttl_s: int = 300  # v0.4: a confirmation expires if not used in time
+    # v0.5.1 H4: resource caps (review finding #9 — cheap exhaustion guards;
+    # rate limiting waits until the phone exists and real concurrency begins).
+    max_write_bytes: int = 200_000     # core-side mirror of the agent's write cap
+    max_audio_bytes: int = 10_000_000  # ~10 MB per transcription upload
+    max_open_tasks: int = 100          # sanity cap on the open-task list
 
 
 @lru_cache

@@ -121,3 +121,11 @@ def test_failed_replace_preserves_original(agent, monkeypatch):
     assert r.json()["detail"]["error"] == "write_failed"
     assert (root / "orig.md").read_text(encoding="utf-8") == "precious"
     assert not [p for p in os.listdir(root) if p.startswith(".jarvis-write-")]
+
+
+def test_list_limit_capped_server_side(agent):
+    """v0.5.1 H4 (finding #9): the listing ceiling is enforced by the server,
+    not left to the caller's politeness — limit>1000 is a 422."""
+    client, root = agent
+    r = client.get("/list", params={"path": "", "limit": 5000})
+    assert r.status_code == 422

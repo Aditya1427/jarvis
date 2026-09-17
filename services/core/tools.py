@@ -330,6 +330,14 @@ def build_registry(state: Any) -> ToolRegistry:
             mode = "overwrite"
         if mode not in ("overwrite", "append"):
             mode = "overwrite"
+        # v0.5.1 H4 (finding #9): core-side write cap, mirroring the agent's
+        # 413 — refused before burning the round trip, and the number is
+        # published in the catalogue so the model sees the ceiling up front.
+        content_bytes = len(str(params["content"]).encode("utf-8"))
+        if content_bytes > st.settings.max_write_bytes:
+            raise ToolError("content_too_large", [
+                f"content is {content_bytes} bytes; cap is "
+                f"{st.settings.max_write_bytes} bytes per call"])
         previous, truncated, prev_err = None, False, None
         try:
             prev_data = files_client.read_file(base, params["path"])
@@ -464,7 +472,7 @@ def build_registry(state: Any) -> ToolRegistry:
         description="Write or append a text file inside the allowed roots "
                     "(confirm-gated). Overwrites are refused when the existing "
                     "file cannot be fully snapshotted for rollback (over 20000 "
-                    "chars, or not text).",
+                    "chars, or not text). Content is capped at 200000 bytes.",
         capability="tool.files.write",
         risk="medium",
         input_schema={
